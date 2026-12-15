@@ -38,6 +38,14 @@ class ScheduledClickBootReceiver : BroadcastReceiver() {
             } else {
                 alarmManager.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, targetElapsed, pending)
             }
+            // Restore screen keep-awake for the remaining waiting interval after reboot.
+            try {
+                val keepAwakeIntent = Intent(context, ScheduledTaskKeepAwakeService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(keepAwakeIntent)
+                else context.startService(keepAwakeIntent)
+            } catch (error: Exception) {
+                Log.w(TAG, "Unable to restore screen keep-awake after reboot", error)
+            }
             Log.i(TAG, "Restored pending scheduled click after reboot")
         } catch (error: Exception) {
             Log.e(TAG, "Unable to restore scheduled click after reboot", error)

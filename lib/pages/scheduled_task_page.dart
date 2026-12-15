@@ -480,8 +480,7 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
           _PermissionRow(label: '精确闹钟权限', enabled: _exactAlarmAllowed, actionLabel: '去授权', onTap: () async { await _channel.invokeMethod('requestExactAlarmPermission'); }),
           const Divider(),
           Text('状态：$_taskStatus'),
-          if (_taskActive) const Text('任务已创建，坐标和目标时间已固定；执行期间会保持屏幕唤醒，停止任务或执行结束后自动恢复。'),
-          if (_taskActive) Text('注意：保持屏幕唤醒会增加耗电；较长等待任务请留意电量。', style: Theme.of(context).textTheme.bodySmall),
+          if (_taskActive) const Text('任务已创建，坐标和目标时间已固定；如需修改，请先停止当前任务。'),
           if (_taskActive) ...[
             Text('目标：$_taskTargetLabel'),
           ],

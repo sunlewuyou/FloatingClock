@@ -8,168 +8,110 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
-import android.os.Handler
-import android.os.HandlerThread
 import android.os.IBinder
-import android.os.PowerManager
-import android.os.Process
 import android.os.SystemClock
+import android.os.PowerManager
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
-import java.util.concurrent.locks.LockSupport
 
-/**
- * Long-lived, pre-warmed executor. The foreground service and display/CPU wake locks are
- * acquired when the task is created, not when the target instant has already arrived.
- */
 class ScheduledClickExecutionService : Service() {
     private var executionWakeLock: PowerManager.WakeLock? = null
-    private var scheduledTargetElapsed: Long = 0L
-    private var waitThread: HandlerThread? = null
-    private var waitHandler: Handler? = null
-    private val mainHandler = Handler(android.os.Looper.getMainLooper())
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var gestureTimeout: Runnable? = null
-    @Volatile private var dispatchStarted = false
-    @Volatile private var cancelled = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Android may restart a START_STICKY service with a null Intent. Treat that as
-        // an invalid/recovered start instead of dereferencing a nullable Intent below.
-        val startIntent = intent ?: run {
-            finish("任务启动参数丢失，未执行点击", false)
-            releaseTaskWakeLocks()
+        try { startForegroundCompat() } catch (error: Exception) {
+            Log.e(TAG, "Unable to start click foreground service", error)
+            finish("前台服务启动失败", false)
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        val target = startIntent.getLongExtra("targetSystemEpochMs", 0L)
-        val targetElapsed = startIntent.getLongExtra("targetElapsedRealtime", 0L)
+        val wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:scheduled-click")
+        executionWakeLock = wakeLock
+        try { wakeLock.acquire(8_000L) } catch (error: Exception) {
+            Log.w(TAG, "Unable to acquire short execution wake lock", error)
+        }
+        val target = intent?.getLongExtra("targetSystemEpochMs", 0L) ?: 0L
+        val targetElapsed = intent?.getLongExtra("targetElapsedRealtime", 0L) ?: 0L
+        val x = intent?.getIntExtra("x", 0) ?: 0
+        val y = intent?.getIntExtra("y", 0) ?: 0
+        val savedWidth = intent?.getIntExtra("screenWidth", 0) ?: 0
+        val savedHeight = intent?.getIntExtra("screenHeight", 0) ?: 0
+        val savedDensity = intent?.getIntExtra("densityDpi", 0) ?: 0
+        val savedRotation = intent?.getIntExtra("rotation", -1) ?: -1
         if (target <= 0L || targetElapsed <= 0L) {
             finish("目标时间无效", false)
+            releaseExecutionWakeLock()
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        // The alarm receiver may deliver the same task as a fallback. Never schedule it twice.
-        if (scheduledTargetElapsed == targetElapsed && waitThread?.isAlive == true) return START_STICKY
-        if (dispatchStarted) return START_STICKY
-        scheduledTargetElapsed = targetElapsed
-        cancelled = false
-        try {
-            startForegroundCompat()
-            acquireTaskWakeLocks()
-        } catch (error: Exception) {
-            Log.e(TAG, "Unable to initialize foreground execution", error)
-            finish("执行服务初始化失败：${error.javaClass.simpleName}", false)
-            releaseTaskWakeLocks()
+        // Alarm delivery can be delayed by the OS. Never claim success merely because
+        // the alarm fired; record the actual dispatch time and gesture callback.
+        val remaining = targetElapsed - SystemClock.elapsedRealtime()
+        if (remaining > 0L && remaining <= 20L) {
+            // Defensive early-delivery path: bounded final wait against the monotonic clock.
+            while (SystemClock.elapsedRealtime() < targetElapsed) { /* final short wait */ }
+        }
+        val currentDisplay = currentDisplaySignature()
+        if (currentDisplay.width != savedWidth || currentDisplay.height != savedHeight ||
+            currentDisplay.densityDpi != savedDensity || currentDisplay.rotation != savedRotation ||
+            x < 0 || y < 0 || x >= currentDisplay.width || y >= currentDisplay.height) {
+            finish("执行前屏幕方向或显示参数发生变化，已取消以避免误点", false)
+            releaseExecutionWakeLock()
             stopSelf(startId)
             return START_NOT_STICKY
         }
-
-        val x = startIntent.getIntExtra("x", 0)
-        val y = startIntent.getIntExtra("y", 0)
-        val savedWidth = startIntent.getIntExtra("screenWidth", 0)
-        val savedHeight = startIntent.getIntExtra("screenHeight", 0)
-        val savedDensity = startIntent.getIntExtra("densityDpi", 0)
-        val savedRotation = startIntent.getIntExtra("rotation", -1)
-
-        // Validate static prerequisites while there is still time to fix the task.
-        val display = currentDisplaySignature()
-        if (display.width != savedWidth || display.height != savedHeight ||
-            display.densityDpi != savedDensity || display.rotation != savedRotation ||
-            x < 0 || y < 0 || x >= display.width || y >= display.height) {
-            finish("屏幕方向或显示参数发生变化，已取消以避免误点", false)
-            releaseTaskWakeLocks()
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
-        if (ScheduledClickAccessibilityService.instance == null) {
-            finish("无障碍服务未连接，未执行点击", false)
-            releaseTaskWakeLocks()
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
-
-        waitThread = HandlerThread("ScheduledClickPrecision", Process.THREAD_PRIORITY_DISPLAY).also { it.start() }
-        waitHandler = Handler(waitThread!!.looper)
-        waitHandler?.post {
-            // Sleep for the coarse interval, then spin only for the final 1.5 ms.
-            // This avoids burning a CPU core throughout the entire waiting period.
-            while (!cancelled && !Thread.currentThread().isInterrupted) {
-                val remainingNanos = targetElapsed * 1_000_000L - SystemClock.elapsedRealtimeNanos()
-                if (remainingNanos <= 1_500_000L) break
-                val sleepNanos = remainingNanos - 1_500_000L
-                LockSupport.parkNanos(minOf(sleepNanos, 10_000_000L))
-            }
-            while (!cancelled && !Thread.currentThread().isInterrupted && SystemClock.elapsedRealtimeNanos() < targetElapsed * 1_000_000L) {
-                // Final bounded spin; the display/CPU wake locks are already held.
-            }
-            if (!cancelled && !Thread.currentThread().isInterrupted) mainHandler.post {
-                dispatchAtTarget(x, y, targetElapsed, startId)
-            }
-        }
-        return START_STICKY
-    }
-
-    private fun dispatchAtTarget(x: Int, y: Int, targetElapsed: Long, startId: Int) {
-        if (dispatchStarted || !getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
-                .getBoolean("active", false)) return
-        dispatchStarted = true
         val service = ScheduledClickAccessibilityService.instance
         if (service == null) {
-            finish("无障碍服务在目标时间前断开，未执行点击", false)
-            releaseTaskWakeLocks()
+            finish("无障碍服务未连接，未执行点击", false)
+            releaseExecutionWakeLock()
             stopSelf(startId)
-            return
+            return START_NOT_STICKY
         }
-        val dispatchElapsedNanos = SystemClock.elapsedRealtimeNanos()
+        val dispatchElapsed = SystemClock.elapsedRealtime()
         val dispatchEpoch = System.currentTimeMillis()
-        val dispatchErrorNanos = dispatchElapsedNanos - targetElapsed * 1_000_000L
-        val timeout = Runnable {
-            finish("无障碍手势派发回调超时，执行结果未知", false, dispatchEpoch, System.currentTimeMillis(), dispatchErrorNanos / 1_000_000L)
-            releaseTaskWakeLocks()
+        val dispatchError = dispatchElapsed - targetElapsed
+        val timeoutRunnable = Runnable {
+            finish("无障碍手势派发回调超时，执行结果未知", false, dispatchEpoch, System.currentTimeMillis())
+            releaseExecutionWakeLock()
             stopSelf(startId)
         }
-        gestureTimeout = timeout
-        mainHandler.postDelayed(timeout, 3_000L)
+        gestureTimeout = timeoutRunnable
+        mainHandler.postDelayed(timeoutRunnable, 3_000L)
         try {
             service.dispatchTap(x.toFloat(), y.toFloat()) { success ->
-                mainHandler.removeCallbacks(timeout)
+                mainHandler.removeCallbacks(timeoutRunnable)
                 gestureTimeout = null
                 val completedEpoch = System.currentTimeMillis()
-                val deviation = dispatchErrorNanos / 1_000_000.0
                 val deviationText = when {
-                    deviation > 0 -> "慢了 ${"%.1f".format(java.util.Locale.US, deviation)} ms"
-                    deviation < 0 -> "快了 ${"%.1f".format(java.util.Locale.US, -deviation)} ms"
+                    dispatchError > 0L -> "慢了 ${dispatchError} ms"
+                    dispatchError < 0L -> "快了 ${-dispatchError} ms"
                     else -> "准时（0 ms）"
                 }
-                finish(if (success) "点击已触发，$deviationText" else "点击未成功，$deviationText",
-                    success, dispatchEpoch, completedEpoch, dispatchErrorNanos / 1_000_000L)
-                releaseTaskWakeLocks()
+                finish(
+                    if (success) "点击已触发，${deviationText}"
+                    else "点击未成功，${deviationText}",
+                    success,
+                    dispatchEpoch,
+                    completedEpoch
+                )
+                releaseExecutionWakeLock()
                 stopSelf(startId)
             }
         } catch (error: Exception) {
-            mainHandler.removeCallbacks(timeout)
+            mainHandler.removeCallbacks(timeoutRunnable)
             gestureTimeout = null
             Log.e(TAG, "Accessibility gesture dispatch failed", error)
-            finish("无障碍手势派发异常：${error.javaClass.simpleName}", false, dispatchEpoch,
-                System.currentTimeMillis(), dispatchErrorNanos / 1_000_000L)
-            releaseTaskWakeLocks()
+            finish("无障碍手势派发异常：${error.javaClass.simpleName}", false, dispatchEpoch, System.currentTimeMillis())
+            releaseExecutionWakeLock()
             stopSelf(startId)
         }
-    }
-
-    private fun acquireTaskWakeLocks() {
-        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
-        // Keep the display awake and wake it if it was already asleep. This is intentionally
-        // held only while a user-created task is active; it is released on every terminal path.
-        val lock = power.newWakeLock(
-            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
-            "$packageName:scheduled-click-screen"
-        )
-        lock.setReferenceCounted(false)
-        lock.acquire()
-        executionWakeLock = lock
+        return START_NOT_STICKY
     }
 
     @Suppress("DEPRECATION")
@@ -191,7 +133,7 @@ class ScheduledClickExecutionService : Service() {
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("定时点击任务")
-            .setContentText("任务等待执行，屏幕保持唤醒")
+            .setContentText("正在执行预定点击")
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()
@@ -200,39 +142,42 @@ class ScheduledClickExecutionService : Service() {
         } else startForeground(NOTIFICATION_ID, notification)
     }
 
-    private fun finish(status: String, success: Boolean, dispatchEpoch: Long = 0L,
-                       completedEpoch: Long = 0L, dispatchErrorMillis: Long = 0L) {
+    private fun finish(status: String, success: Boolean, dispatchEpoch: Long = 0L, completedEpoch: Long = 0L) {
         getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean("active", false).putString("status", status)
             .putLong("dispatchEpochMs", dispatchEpoch).putLong("completedEpochMs", completedEpoch)
-            .putLong("dispatchErrorNanos", dispatchErrorMillis * 1_000_000L).apply()
-        sendBroadcast(Intent(ACTION_TASK_FINISHED).setPackage(packageName)
+            .apply()
+        val update = Intent(ACTION_TASK_FINISHED).setPackage(packageName)
             .putExtra("success", success).putExtra("status", status)
             .putExtra("dispatchEpochMs", dispatchEpoch).putExtra("completedEpochMs", completedEpoch)
-            .putExtra("dispatchErrorMillis", dispatchErrorMillis))
+        sendBroadcast(update)
+        stopService(Intent(this, ScheduledTaskKeepAwakeService::class.java))
         stopForegroundCompat()
     }
 
     @Suppress("DEPRECATION")
     private fun stopForegroundCompat() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
-        else stopForeground(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            stopForeground(true)
+        }
     }
 
-    private fun releaseTaskWakeLocks() {
-        try { executionWakeLock?.let { if (it.isHeld) it.release() } }
-        catch (error: Exception) { Log.w(TAG, "Unable to release display wake lock", error) }
-        finally { executionWakeLock = null }
+    private fun releaseExecutionWakeLock() {
+        try {
+            executionWakeLock?.let { if (it.isHeld) it.release() }
+        } catch (error: Exception) {
+            Log.w(TAG, "Unable to release execution wake lock", error)
+        } finally {
+            executionWakeLock = null
+        }
     }
 
     override fun onDestroy() {
-        cancelled = true
         gestureTimeout?.let { mainHandler.removeCallbacks(it) }
         gestureTimeout = null
-        waitThread?.quitSafely()
-        waitThread = null
-        waitHandler = null
-        releaseTaskWakeLocks()
+        releaseExecutionWakeLock()
         stopForegroundCompat()
         super.onDestroy()
     }

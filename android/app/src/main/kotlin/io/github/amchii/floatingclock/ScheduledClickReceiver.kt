@@ -27,6 +27,7 @@ class ScheduledClickReceiver : BroadcastReceiver() {
             Log.e("ScheduledClickReceiver", "Unable to start click executor", error)
             val status = "启动执行服务失败：${error.javaClass.simpleName}"
             prefs.edit().putBoolean("active", false).putString("status", status).apply()
+            context.stopService(Intent(context, ScheduledTaskKeepAwakeService::class.java))
             context.sendBroadcast(Intent(ScheduledClickExecutionService.ACTION_TASK_FINISHED)
                 .setPackage(context.packageName).putExtra("success", false).putExtra("status", status))
         }
