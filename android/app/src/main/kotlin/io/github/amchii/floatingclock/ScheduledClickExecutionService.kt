@@ -35,8 +35,16 @@ class ScheduledClickExecutionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val target = intent?.getLongExtra("targetSystemEpochMs", 0L) ?: 0L
-        val targetElapsed = intent?.getLongExtra("targetElapsedRealtime", 0L) ?: 0L
+        // Android may restart a START_STICKY service with a null Intent. Treat that as
+        // an invalid/recovered start instead of dereferencing a nullable Intent below.
+        val startIntent = intent ?: run {
+            finish("任务启动参数丢失，未执行点击", false)
+            releaseTaskWakeLocks()
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        val target = startIntent.getLongExtra("targetSystemEpochMs", 0L)
+        val targetElapsed = startIntent.getLongExtra("targetElapsedRealtime", 0L)
         if (target <= 0L || targetElapsed <= 0L) {
             finish("目标时间无效", false)
             stopSelf(startId)
@@ -58,12 +66,12 @@ class ScheduledClickExecutionService : Service() {
             return START_NOT_STICKY
         }
 
-        val x = intent.getIntExtra("x", 0)
-        val y = intent.getIntExtra("y", 0)
-        val savedWidth = intent.getIntExtra("screenWidth", 0)
-        val savedHeight = intent.getIntExtra("screenHeight", 0)
-        val savedDensity = intent.getIntExtra("densityDpi", 0)
-        val savedRotation = intent.getIntExtra("rotation", -1)
+        val x = startIntent.getIntExtra("x", 0)
+        val y = startIntent.getIntExtra("y", 0)
+        val savedWidth = startIntent.getIntExtra("screenWidth", 0)
+        val savedHeight = startIntent.getIntExtra("screenHeight", 0)
+        val savedDensity = startIntent.getIntExtra("densityDpi", 0)
+        val savedRotation = startIntent.getIntExtra("rotation", -1)
 
         // Validate static prerequisites while there is still time to fix the task.
         val display = currentDisplaySignature()
