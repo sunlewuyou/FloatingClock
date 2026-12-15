@@ -18,6 +18,10 @@ checks = [
     ("PiP clock timer stays active while paused", "lib/pages/home_page.dart", "if (!_isInPiP) {\n        _uiTimer?.cancel();\n        _uiTimer = null;"),
     ("crosshair draws both axes on one clipped Canvas", "android/app/src/main/kotlin/io/github/amchii/floatingclock/CoordinatePickerService.kt", "canvas.drawLine(0f, localY, width.toFloat(), localY, paint)\n        canvas.drawLine(localX, 0f, localX, height.toFloat(), paint)"),
     ("crosshair transform uses screen and window origin", "android/app/src/main/kotlin/io/github/amchii/floatingclock/CoordinatePickerService.kt", "screenToWindowLocal(screenX.toInt(), screenY.toInt(), originX.toInt(), originY.toInt())"),
+    ("scheduled executor starts before target alarm", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", "// Start and warm the foreground executor immediately."),
+    ("scheduled executor waits against nanosecond monotonic clock", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "SystemClock.elapsedRealtimeNanos()"),
+    ("scheduled task holds screen-awake lock", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP"),
+    ("scheduled wait is cancellable", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "cancelled = true"),
 ]
 failures = []
 for label, relative, expected in checks:

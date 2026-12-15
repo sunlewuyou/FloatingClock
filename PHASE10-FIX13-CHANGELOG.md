@@ -13,3 +13,18 @@
 - AndroidManifest XML parse passed.
 - release.yml YAML parse passed.
 - Flutter analyze, Flutter tests, and Android APK build were not run: Flutter/Android SDK unavailable in this environment.
+
+## Phase 10 fix14 — scheduled click timing and screen wake
+
+- Start the foreground execution service as soon as the user creates a scheduled task; the exact alarm remains as a fallback/recovery trigger rather than the normal service-start path.
+- Validate display geometry and accessibility connectivity before the target instant.
+- Wait on a dedicated elevated-priority HandlerThread using `elapsedRealtimeNanos()`: coarse park followed by a bounded final 1.5 ms spin, then dispatch the gesture on the main thread.
+- Hold a screen-bright wake lock for the active task so the display wakes and does not time out before the click; release it on completion, failure, cancellation, or service destruction.
+- Ignore duplicate fallback alarm delivery for the same active target and stop the wait loop on service cancellation.
+- The displayed deviation is now formatted to tenths of a millisecond and still measures dispatch-call timing, not physical touch completion or target-app response.
+
+## Verification
+- `tool/phase10_regression_checks.py`: passed.
+- `AndroidManifest.xml`: XML parse passed; existing `WAKE_LOCK` permission is present.
+- Flutter analyze/tests and Android APK build were not run: Flutter SDK, Gradle wrapper, and Android SDK are not available in this environment.
+- Real-device timing and screen-on behavior remain to be validated on the target phone; Android scheduling and accessibility gesture delivery are not hard real-time.

@@ -234,6 +234,17 @@ class MainActivity : FlutterActivity() {
                             .putString("coordinateName", coordinateName)
                             .putString("targetLabel", targetLabel).putString("sourceLabel", sourceLabel)
                             .putString("status", "等待执行").apply()
+                        // Start and warm the foreground executor immediately. The exact alarm
+                        // remains a recovery trigger, not the normal service-start mechanism.
+                        val executionIntent = Intent(this, ScheduledClickExecutionService::class.java)
+                            .putExtra("targetSystemEpochMs", target)
+                            .putExtra("targetElapsedRealtime", targetElapsed)
+                            .putExtra("x", x).putExtra("y", y)
+                            .putExtra("screenWidth", coordinateWidth).putExtra("screenHeight", coordinateHeight)
+                            .putExtra("densityDpi", coordinateDensityDpi).putExtra("rotation", coordinateRotation)
+                            .putExtra("coordinateName", coordinateName)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(executionIntent)
+                        else startService(executionIntent)
                         val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
                         val pending = clickPendingIntent()
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -243,6 +254,7 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(true)
                     } catch (error: Exception) {
+                        stopService(Intent(this, ScheduledClickExecutionService::class.java))
                         getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
                             .edit().putBoolean("active", false).putString("status", "创建任务失败").apply()
                         result.error("SCHEDULE_FAILED", error.localizedMessage ?: "无法创建定时任务", null)
