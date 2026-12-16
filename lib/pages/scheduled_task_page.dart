@@ -550,7 +550,7 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
             ),
           if (_taskActive) ...[
             const Text('任务已创建，目标固定为所选时间源时刻；应用运行时每60秒自动校时并修正闹钟，后台恢复后立即重新校时。'),
-            Text('校时状态：$_timeSyncStatus（累计${_sourceSyncCount}次）'),
+            Text('校时状态：$_timeSyncStatus（累计$_sourceSyncCount次）'),
             Text('已应用偏移：${_effectiveOffsetMillis}ms；最近测得：${_lastQueriedOffsetMillis}ms'),
             if (_lastSourceSyncEpochMs > 0) Text('最近校时：${DateTime.fromMillisecondsSinceEpoch(_lastSourceSyncEpochMs).toString()}'),
           ],
