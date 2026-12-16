@@ -1,4 +1,4 @@
-# Phase 12 — v0.7.1
+# Phase 12 — v0.7.2
 
 ## 本次变更
 
@@ -20,3 +20,9 @@
 ## 验证边界
 
 本次源代码静态检查与 ZIP 完整性检查通过；当前环境未执行 Flutter SDK 的 `flutter analyze`、`flutter test` 或 Android Release APK 构建，需由 GitHub Actions 验证。
+
+
+## v0.7.2 编译修复
+
+- 修复 `ScheduledClickExecutionService.kt` 中 `buildDiagnosticStatus()` 局部函数 `value()` 声明位置晚于首次调用导致的 Kotlin `Unresolved reference` 编译错误。
+- 仅调整诊断格式化辅助函数的声明顺序；不改变定时等待、精度窗口采样、手势派发、时间校准或屏幕常亮逻辑。

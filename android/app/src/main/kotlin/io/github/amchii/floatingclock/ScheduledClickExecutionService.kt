@@ -220,6 +220,10 @@ class ScheduledClickExecutionService : Service() {
         val alarmDelayNanos = if (alarmReceivedElapsedNanos > 0L) alarmReceivedElapsedNanos - targetElapsedNanos else null
         val serviceDelayNanos = if (alarmReceivedElapsedNanos > 0L) serviceStartElapsedNanos - alarmReceivedElapsedNanos else null
         val waitThreadDelayNanos = if (waitThreadStartElapsedNanos > 0L) waitThreadStartElapsedNanos - serviceStartElapsedNanos else null
+        fun value(nanos: Long?): String = nanos?.let {
+            val millis = it.toDouble() / NANOS_PER_MILLI.toDouble()
+            String.format(Locale.US, "%+.2f", millis)
+        } ?: "未知"
         val precisionWindowDelayNanos = if (precisionWindowElapsedNanos > 0L) precisionWindowElapsedNanos - targetElapsedNanos else null
         val precisionWindowText = if (precisionWindowDelayNanos != null) {
             "${value(precisionWindowDelayNanos)}ms"
@@ -228,10 +232,6 @@ class ScheduledClickExecutionService : Service() {
             else -> "未记录"
         }
         val completionDelayNanos = completedElapsedNanos?.minus(targetElapsedNanos)
-        fun value(nanos: Long?): String = nanos?.let {
-            val millis = it.toDouble() / NANOS_PER_MILLI.toDouble()
-            String.format(Locale.US, "%+.2f", millis)
-        } ?: "未知"
         return "$prefix；派发${value(dispatchErrorNanos)}ms；预唤醒${value(alarmDelayNanos)}ms；服务启动${value(serviceDelayNanos)}ms；等待线程启动${value(waitThreadDelayNanos)}ms；精度窗口$precisionWindowText；手势回调${value(completionDelayNanos)}ms；回调耗时${value(callbackDurationNanos)}ms"
     }
 
