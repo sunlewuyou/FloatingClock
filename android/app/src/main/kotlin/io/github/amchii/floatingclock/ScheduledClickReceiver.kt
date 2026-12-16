@@ -14,6 +14,7 @@ class ScheduledClickReceiver : BroadcastReceiver() {
         // Capture alarm delivery immediately, before service startup adds more latency.
         prefs.edit()
             .putLong("alarmReceivedElapsedRealtime", SystemClock.elapsedRealtime())
+            .putLong("alarmReceivedElapsedRealtimeNanos", SystemClock.elapsedRealtimeNanos())
             .putLong("alarmReceivedEpochMs", System.currentTimeMillis())
             .apply()
         val serviceIntent = Intent(context, ScheduledClickExecutionService::class.java)

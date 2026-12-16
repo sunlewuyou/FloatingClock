@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import java.util.Locale
 import java.util.concurrent.locks.LockSupport
 
 /** Prepares early, then dispatches one scheduled tap against the monotonic target clock. */
@@ -29,9 +30,15 @@ class ScheduledClickExecutionService : Service() {
     private var serviceStartEpoch = 0L
     private var alarmReceivedElapsed = 0L
     private var alarmReceivedEpoch = 0L
+    private var alarmReceivedElapsedNanos = 0L
+    private var serviceStartElapsedNanos = 0L
+    private var waitThreadStartElapsedNanos = 0L
+    private var precisionWindowElapsedNanos = 0L
     private var targetElapsed = 0L
+    private var targetElapsedNanos = 0L
     private var targetEpoch = 0L
     private var dispatchElapsed = 0L
+    private var dispatchElapsedNanos = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -40,6 +47,7 @@ class ScheduledClickExecutionService : Service() {
         if (executionStarted) return START_NOT_STICKY
         executionStarted = true
         serviceStartElapsed = SystemClock.elapsedRealtime()
+        serviceStartElapsedNanos = SystemClock.elapsedRealtimeNanos()
         serviceStartEpoch = System.currentTimeMillis()
         try {
             startForegroundCompat()
@@ -53,6 +61,7 @@ class ScheduledClickExecutionService : Service() {
         val target = intent?.getLongExtra("targetSystemEpochMs", 0L) ?: 0L
         targetEpoch = target
         targetElapsed = intent?.getLongExtra("targetElapsedRealtime", 0L) ?: 0L
+        targetElapsedNanos = targetElapsed * NANOS_PER_MILLI
         val x = intent?.getIntExtra("x", 0) ?: 0
         val y = intent?.getIntExtra("y", 0) ?: 0
         val savedWidth = intent?.getIntExtra("screenWidth", 0) ?: 0
@@ -61,6 +70,7 @@ class ScheduledClickExecutionService : Service() {
         val savedRotation = intent?.getIntExtra("rotation", -1) ?: -1
         val prefs = getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
         alarmReceivedElapsed = prefs.getLong("alarmReceivedElapsedRealtime", 0L)
+        alarmReceivedElapsedNanos = prefs.getLong("alarmReceivedElapsedRealtimeNanos", 0L)
         alarmReceivedEpoch = prefs.getLong("alarmReceivedEpochMs", 0L)
 
         if (targetEpoch <= 0L || targetElapsed <= 0L || !prefs.getBoolean("active", false)) {
@@ -92,7 +102,7 @@ class ScheduledClickExecutionService : Service() {
         return START_NOT_STICKY
     }
 
-    /** Waits off the main thread. The final 2ms use short parks, never an unbounded busy-spin. */
+    /** Waits off the main thread. Coarse parks reduce wakeups; the final 2ms use bounded short parks. */
     private fun startPrecisionWait(
         x: Int, y: Int, savedWidth: Int, savedHeight: Int,
         savedDensity: Int, savedRotation: Int, startId: Int
@@ -100,13 +110,24 @@ class ScheduledClickExecutionService : Service() {
         precisionWaitThread = Thread({
             try {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
+                waitThreadStartElapsedNanos = SystemClock.elapsedRealtimeNanos()
                 while (!Thread.currentThread().isInterrupted) {
                     if (!getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
                             .getBoolean("active", false)) return@Thread
-                    val remainingNanos = (targetElapsed - SystemClock.elapsedRealtime()) * 1_000_000L
+                    val nowNanos = SystemClock.elapsedRealtimeNanos()
+                    val remainingNanos = targetElapsedNanos - nowNanos
                     if (remainingNanos <= 0L) break
-                    // Coarse wait in <=1ms parks; tighten to <=100us in the final 2ms.
-                    LockSupport.parkNanos(minOf(remainingNanos, if (remainingNanos <= 2_000_000L) 100_000L else 1_000_000L))
+                    if (remainingNanos <= PRECISION_WINDOW_NANOS && precisionWindowElapsedNanos == 0L) {
+                        precisionWindowElapsedNanos = nowNanos
+                    }
+                    // Before the final window, park in bounded chunks of at most 5ms.
+                    // Inside the final 2ms, use short 100us parks; no unbounded spin.
+                    val parkNanos = if (remainingNanos > PRECISION_WINDOW_NANOS) {
+                        minOf(remainingNanos - PRECISION_WINDOW_NANOS, COARSE_PARK_MAX_NANOS)
+                    } else {
+                        minOf(remainingNanos, FINAL_PARK_NANOS)
+                    }
+                    LockSupport.parkNanos(parkNanos)
                 }
                 if (Thread.currentThread().isInterrupted) return@Thread
                 if (!getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
@@ -124,12 +145,13 @@ class ScheduledClickExecutionService : Service() {
                     return@Thread
                 }
 
-                dispatchElapsed = SystemClock.elapsedRealtime()
+                dispatchElapsedNanos = SystemClock.elapsedRealtimeNanos()
+                dispatchElapsed = dispatchElapsedNanos / NANOS_PER_MILLI
                 val dispatchEpoch = System.currentTimeMillis()
-                val dispatchError = dispatchElapsed - targetElapsed
+                val dispatchErrorNanos = dispatchElapsedNanos - targetElapsedNanos
                 val timeoutRunnable = Runnable {
                     finish(
-                        buildDiagnosticStatus("无障碍手势派发回调超时，执行结果未知", dispatchError, null),
+                        buildDiagnosticStatus("无障碍手势派发回调超时，执行结果未知", dispatchErrorNanos, null, null),
                         false, dispatchEpoch, System.currentTimeMillis()
                     )
                     releaseExecutionWakeLock()
@@ -142,14 +164,14 @@ class ScheduledClickExecutionService : Service() {
 
                 try {
                     accessibility.dispatchTap(x.toFloat(), y.toFloat()) { success ->
-                        val completedElapsed = SystemClock.elapsedRealtime()
+                        val completedElapsedNanos = SystemClock.elapsedRealtimeNanos()
                         val completedEpoch = System.currentTimeMillis()
                         mainHandler.post {
                             mainHandler.removeCallbacks(timeoutRunnable)
                             gestureTimeout = null
                             val status = buildDiagnosticStatus(
                                 if (success) "手势执行完成" else "无障碍手势被取消或未接受",
-                                dispatchError, completedElapsed
+                                dispatchErrorNanos, completedElapsedNanos, completedElapsedNanos - dispatchElapsedNanos
                             )
                             Log.i(TAG, status)
                             finish(status, success, dispatchEpoch, completedEpoch)
@@ -163,7 +185,7 @@ class ScheduledClickExecutionService : Service() {
                         mainHandler.removeCallbacks(timeoutRunnable)
                         gestureTimeout = null
                         finish(
-                            buildDiagnosticStatus("无障碍手势派发异常：${error.javaClass.simpleName}", dispatchError, null),
+                            buildDiagnosticStatus("无障碍手势派发异常：${error.javaClass.simpleName}", dispatchErrorNanos, null, null),
                             false, dispatchEpoch, System.currentTimeMillis()
                         )
                         releaseExecutionWakeLock()
@@ -180,12 +202,22 @@ class ScheduledClickExecutionService : Service() {
         }
     }
 
-    private fun buildDiagnosticStatus(prefix: String, dispatchErrorMs: Long, completedElapsed: Long?): String {
-        val alarmDelay = if (alarmReceivedElapsed > 0L) alarmReceivedElapsed - targetElapsed else null
-        val serviceDelay = if (alarmReceivedElapsed > 0L) serviceStartElapsed - alarmReceivedElapsed else null
-        val completionDelay = completedElapsed?.minus(targetElapsed)
-        fun value(value: Long?): String = value?.let { if (it >= 0L) "+${it}" else it.toString() } ?: "未知"
-        return "$prefix；派发${value(dispatchErrorMs)}ms；预唤醒${value(alarmDelay)}ms；服务启动${value(serviceDelay)}ms；手势回调${value(completionDelay)}ms"
+    private fun buildDiagnosticStatus(
+        prefix: String,
+        dispatchErrorNanos: Long,
+        completedElapsedNanos: Long?,
+        callbackDurationNanos: Long?
+    ): String {
+        val alarmDelayNanos = if (alarmReceivedElapsedNanos > 0L) alarmReceivedElapsedNanos - targetElapsedNanos else null
+        val serviceDelayNanos = if (alarmReceivedElapsedNanos > 0L) serviceStartElapsedNanos - alarmReceivedElapsedNanos else null
+        val waitThreadDelayNanos = if (waitThreadStartElapsedNanos > 0L) waitThreadStartElapsedNanos - serviceStartElapsedNanos else null
+        val precisionWindowDelayNanos = if (precisionWindowElapsedNanos > 0L) precisionWindowElapsedNanos - targetElapsedNanos else null
+        val completionDelayNanos = completedElapsedNanos?.minus(targetElapsedNanos)
+        fun value(nanos: Long?): String = nanos?.let {
+            val millis = it.toDouble() / NANOS_PER_MILLI.toDouble()
+            String.format(Locale.US, "%+.2f", millis)
+        } ?: "未知"
+        return "$prefix；派发${value(dispatchErrorNanos)}ms；预唤醒${value(alarmDelayNanos)}ms；服务启动${value(serviceDelayNanos)}ms；等待线程启动${value(waitThreadDelayNanos)}ms；精度窗口${value(precisionWindowDelayNanos)}ms；手势回调${value(completionDelayNanos)}ms；回调耗时${value(callbackDurationNanos)}ms"
     }
 
     private fun failAndStop(message: String, startId: Int) {
@@ -234,6 +266,9 @@ class ScheduledClickExecutionService : Service() {
             .putLong("serviceStartElapsedRealtime", serviceStartElapsed)
             .putLong("serviceStartEpochMs", serviceStartEpoch)
             .putLong("dispatchElapsedRealtime", dispatchElapsed)
+            .putLong("dispatchElapsedRealtimeNanos", dispatchElapsedNanos)
+            .putLong("waitThreadStartElapsedRealtimeNanos", waitThreadStartElapsedNanos)
+            .putLong("precisionWindowElapsedRealtimeNanos", precisionWindowElapsedNanos)
             .putLong("dispatchEpochMs", dispatchEpoch)
             .putLong("completedEpochMs", completedEpoch)
             .apply()
@@ -274,6 +309,10 @@ class ScheduledClickExecutionService : Service() {
         private const val TAG = "ScheduledClickExec"
         private const val NOTIFICATION_ID = 42
         private const val GESTURE_TIMEOUT_MS = 3_000L
+        private const val NANOS_PER_MILLI = 1_000_000L
+        private const val PRECISION_WINDOW_NANOS = 2_000_000L
+        private const val COARSE_PARK_MAX_NANOS = 5_000_000L
+        private const val FINAL_PARK_NANOS = 100_000L
         const val ACTION_TASK_FINISHED = "io.github.amchii.floatingclock.SCHEDULED_CLICK_FINISHED"
     }
 }
