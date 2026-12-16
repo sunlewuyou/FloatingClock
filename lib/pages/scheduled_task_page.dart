@@ -70,6 +70,7 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
   Timer? _taskStateTimer;
   int _lastSourceSyncEpochMs = 0;
   int _sourceSyncCount = 0;
+  String _screenKeepAwakeStatus = '尚未确认';
   int _lastQueriedOffsetMillis = 0;
   String _timeSyncStatus = '尚未同步';
   String _taskStatus = '尚未创建任务';
@@ -132,6 +133,7 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
       setState(() {
         _taskActive = state['active'] == true;
         _taskStatus = state['status']?.toString() ?? _taskStatus;
+        _screenKeepAwakeStatus = state['screenKeepAwakeStatus']?.toString() ?? _screenKeepAwakeStatus;
         _taskTargetLabel = state['targetLabel']?.toString() ?? _taskTargetLabel;
         _effectiveOffsetMillis = (state['sourceOffsetMillis'] as num?)?.toInt() ?? _effectiveOffsetMillis;
         _taskSourceLabel = state['sourceLabel']?.toString() ?? _taskSourceLabel;
@@ -262,6 +264,7 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
             _millisecondController.text = sourceTarget.millisecond.toString().padLeft(3, '0');
           }
           _taskStatus = state['status']?.toString() ?? _taskStatus;
+          _screenKeepAwakeStatus = state['screenKeepAwakeStatus']?.toString() ?? _screenKeepAwakeStatus;
           _taskTargetLabel = state['targetLabel']?.toString() ?? '';
           _taskSourceLabel = state['sourceLabel']?.toString() ?? widget.sourceLabel;
           _lastSourceSyncEpochMs = (state['lastSourceSyncEpochMs'] as num?)?.toInt() ?? 0;
@@ -363,6 +366,7 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
       '最近校时：${_lastSourceSyncEpochMs > 0 ? DateTime.fromMillisecondsSinceEpoch(_lastSourceSyncEpochMs).toIso8601String() : '无'}',
       '累计校时次数：$_sourceSyncCount',
       '校时状态：$_timeSyncStatus',
+      '屏幕常亮状态：$_screenKeepAwakeStatus',
     ].join('\n');
     await Clipboard.setData(ClipboardData(text: report));
     if (mounted) _showMessage('诊断信息已复制，可直接粘贴发送');
@@ -551,6 +555,7 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
           if (_taskActive) ...[
             const Text('任务已创建，目标固定为所选时间源时刻；应用运行时每60秒自动校时并修正闹钟，后台恢复后立即重新校时。'),
             Text('校时状态：$_timeSyncStatus（累计$_sourceSyncCount次）'),
+            Text('屏幕常亮状态：$_screenKeepAwakeStatus'),
             Text('已应用偏移：${_effectiveOffsetMillis}ms；最近测得：${_lastQueriedOffsetMillis}ms'),
             if (_lastSourceSyncEpochMs > 0) Text('最近校时：${DateTime.fromMillisecondsSinceEpoch(_lastSourceSyncEpochMs).toString()}'),
           ],

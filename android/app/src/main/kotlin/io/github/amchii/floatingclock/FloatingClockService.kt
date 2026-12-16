@@ -22,6 +22,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import android.widget.LinearLayout
+import android.widget.Toast
 import android.text.TextUtils
 import android.text.SpannableString
 import android.text.Spanned
@@ -59,6 +60,7 @@ class FloatingClockService : Service() {
     private var lastPermissionCheckElapsedRealtime = 0L
     private var lastTaskDisplayCheckElapsedRealtime = 0L
     private var cachedTaskActive = false
+    private var taskKeepScreenOnApplied = false
     private var cachedTaskTargetLabel: String? = null
     private var stopNotificationSent = false
 
@@ -231,11 +233,16 @@ class FloatingClockService : Service() {
     private fun createOverlay(): Boolean {
         if (!hasOverlayPermission()) return false
 
+        val taskActiveAtCreation = getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
+            .getBoolean("active", false)
+        var windowFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        if (taskActiveAtCreation) windowFlags = windowFlags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         val layoutParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            windowFlags,
             PixelFormat.TRANSLUCENT
         )
 
@@ -321,6 +328,14 @@ class FloatingClockService : Service() {
         container.addView(targetTv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         closeBtn.setOnClickListener {
+            // The visible overlay window is the Android-supported keep-screen-on
+            // surface while a scheduled task is pending. Do not detach it mid-task.
+            val taskActive = getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
+                .getBoolean("active", false)
+            if (taskActive) {
+                Toast.makeText(this, "定时点击任务运行中，请先取消或等待任务完成", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             // Make the native stopped state authoritative immediately, rather than
             // waiting for onDestroy while Flutter may still query the service.
             running = false
@@ -392,6 +407,11 @@ class FloatingClockService : Service() {
         containerView = container
         overlayView = container
         overlayLayoutParams = layoutParams
+        taskKeepScreenOnApplied = taskActiveAtCreation
+        getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("overlayScreenOnFlagApplied", taskKeepScreenOnApplied)
+            .putString("screenKeepAwakeStatus", if (taskKeepScreenOnApplied) "悬浮窗 FLAG_KEEP_SCREEN_ON 已应用" else "等待定时任务")
+            .apply()
         lastPermissionCheckElapsedRealtime = SystemClock.elapsedRealtime()
         clampOverlayPosition()
         return true
@@ -444,6 +464,36 @@ class FloatingClockService : Service() {
         overlayLayoutParams = null
     }
 
+    private fun updateTaskKeepScreenOn(enabled: Boolean) {
+        if (taskKeepScreenOnApplied == enabled) return
+        val view = overlayView ?: return
+        val params = overlayLayoutParams ?: return
+        val oldFlags = params.flags
+        params.flags = if (enabled) {
+            oldFlags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        } else {
+            oldFlags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
+        }
+        try {
+            // FLAG_KEEP_SCREEN_ON belongs to a visible Window, not a background
+            // Service WakeLock. This overlay remains visible while other apps are foreground.
+            windowManager.updateViewLayout(view, params)
+            taskKeepScreenOnApplied = enabled
+            getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean("overlayScreenOnFlagApplied", enabled)
+                .putString("screenKeepAwakeStatus", if (enabled) "悬浮窗 FLAG_KEEP_SCREEN_ON 已应用" else "屏幕常亮保护已释放")
+                .apply()
+            Log.i(TAG, "Scheduled-task FLAG_KEEP_SCREEN_ON ${if (enabled) "enabled" else "disabled"} on overlay window")
+        } catch (error: Exception) {
+            params.flags = oldFlags
+            Log.e(TAG, "Unable to update overlay keep-screen-on flag", error)
+            getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean("overlayScreenOnFlagApplied", false)
+                .putString("screenKeepAwakeStatus", "悬浮窗常亮标志应用失败：${error.javaClass.simpleName}")
+                .apply()
+        }
+    }
+
     private fun updateTime() {
         // updateRunnable and WindowManager callbacks run on the main thread. Updating
         // views directly avoids enqueueing an additional View.post every 10 ms.
@@ -468,6 +518,7 @@ class FloatingClockService : Service() {
             val taskPrefs = getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
             cachedTaskActive = taskPrefs.getBoolean("active", false)
             cachedTaskTargetLabel = taskPrefs.getString("targetLabel", null)
+            updateTaskKeepScreenOn(cachedTaskActive)
         }
         val targetLabel = cachedTaskTargetLabel
         targetTimeView?.apply {

@@ -38,7 +38,7 @@ class ScheduledTaskKeepAwakeService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        prefs.edit().putString("screenKeepAwakeStatus", "屏幕常亮保护已启动").apply()
+        prefs.edit().putString("screenKeepAwakeStatus", "等待悬浮窗应用屏幕常亮窗口标志").apply()
         return START_STICKY
     }
 
@@ -68,7 +68,7 @@ class ScheduledTaskKeepAwakeService : Service() {
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("定时点击任务运行中")
-            .setContentText("等待目标时间，屏幕常亮保护已启用")
+            .setContentText("等待目标时间，屏幕常亮由悬浮窗窗口保持")
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()

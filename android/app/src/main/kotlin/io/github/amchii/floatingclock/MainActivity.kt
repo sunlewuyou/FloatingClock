@@ -198,6 +198,10 @@ class MainActivity : FlutterActivity() {
                         result.error("NO_EXACT_ALARM_PERMISSION", "请先允许精确闹钟", null)
                         return@setMethodCallHandler
                     }
+                    if (!FloatingClockService.isServiceRunning()) {
+                        result.error("OVERLAY_NOT_RUNNING", "请先开启悬浮时钟；定时任务运行期间由可见悬浮窗保持屏幕常亮", null)
+                        return@setMethodCallHandler
+                    }
                     val target = call.argument<Number>("targetSystemEpochMs")?.toLong() ?: 0L
                     val x = call.argument<Number>("x")?.toInt() ?: -1
                     val y = call.argument<Number>("y")?.toInt() ?: -1
@@ -372,7 +376,9 @@ class MainActivity : FlutterActivity() {
                         "lastSourceSyncEpochMs" to prefs.getLong("lastSourceSyncEpochMs", 0L),
                         "lastQueriedSourceOffsetMillis" to prefs.getLong("lastQueriedSourceOffsetMillis", prefs.getLong("sourceOffsetMillis", 0L)),
                         "sourceSyncCount" to prefs.getInt("sourceSyncCount", 0),
-                        "status" to prefs.getString("status", "")
+                        "status" to prefs.getString("status", ""),
+                        "screenKeepAwakeStatus" to prefs.getString("screenKeepAwakeStatus", "尚未确认"),
+                        "overlayScreenOnFlagApplied" to prefs.getBoolean("overlayScreenOnFlagApplied", false)
                     ))
                 }
                 "getAppVersion" -> {
@@ -444,6 +450,12 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "stopOverlay" -> {
+                    val taskActive = getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
+                        .getBoolean("active", false)
+                    if (taskActive) {
+                        result.error("TASK_REQUIRES_OVERLAY", "定时点击任务运行中，暂不能关闭悬浮时钟；请先停止任务", null)
+                        return@setMethodCallHandler
+                    }
                     try {
                         val intent = Intent(this, FloatingClockService::class.java)
                         stopService(intent)
