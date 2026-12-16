@@ -9,19 +9,22 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.Process
 import android.os.SystemClock
 import android.os.PowerManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import java.util.concurrent.locks.LockSupport
 
-/** Executes one scheduled tap and stores an on-device timing breakdown. */
+/** Prepares early, then dispatches one scheduled tap against the monotonic target clock. */
 class ScheduledClickExecutionService : Service() {
     private var executionWakeLock: PowerManager.WakeLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var gestureTimeout: Runnable? = null
-    private var earlyAlarmRunnable: Runnable? = null
+    private var precisionWaitThread: Thread? = null
+    private var executionStarted = false
     private var serviceStartElapsed = 0L
     private var serviceStartEpoch = 0L
     private var alarmReceivedElapsed = 0L
@@ -29,11 +32,13 @@ class ScheduledClickExecutionService : Service() {
     private var targetElapsed = 0L
     private var targetEpoch = 0L
     private var dispatchElapsed = 0L
-    private var dispatchEpoch = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A duplicate broadcast must not start a second wait thread or a second gesture.
+        if (executionStarted) return START_NOT_STICKY
+        executionStarted = true
         serviceStartElapsed = SystemClock.elapsedRealtime()
         serviceStartEpoch = System.currentTimeMillis()
         try {
@@ -58,8 +63,8 @@ class ScheduledClickExecutionService : Service() {
         alarmReceivedElapsed = prefs.getLong("alarmReceivedElapsedRealtime", 0L)
         alarmReceivedEpoch = prefs.getLong("alarmReceivedEpochMs", 0L)
 
-        if (targetEpoch <= 0L || targetElapsed <= 0L) {
-            finish("目标时间无效", false)
+        if (targetEpoch <= 0L || targetElapsed <= 0L || !prefs.getBoolean("active", false)) {
+            finish("目标时间无效或任务已取消", false)
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -70,113 +75,108 @@ class ScheduledClickExecutionService : Service() {
             "$packageName:scheduled-click"
         ).also { lock ->
             try {
-                // Covers the short early-alarm guard, gesture dispatch and callback.
+                // The service is started about 300ms early; this covers preparation, wait and callback.
                 lock.acquire(30_000L)
             } catch (error: Exception) {
                 Log.w(TAG, "Unable to acquire execution wake lock", error)
             }
         }
 
-        // Validate the saved screen geometry before waiting and again immediately
-        // before dispatch, so a rotation during the guard interval cannot mis-tap.
         if (!isDisplayValid(x, y, savedWidth, savedHeight, savedDensity, savedRotation)) {
             failAndStop("执行前屏幕方向或显示参数发生变化，已取消以避免误点", startId)
             return START_NOT_STICKY
         }
 
-        val remaining = targetElapsed - SystemClock.elapsedRealtime()
-        if (remaining > 0L) {
-            // Do not busy-spin. A Handler wait keeps the main thread responsive;
-            // the short PARTIAL_WAKE_LOCK keeps it runnable while the display sleeps.
-            Log.i(TAG, "Alarm arrived early by ${remaining}ms; delaying dispatch until target")
-            val runnable = Runnable {
-                earlyAlarmRunnable = null
-                dispatchAtTarget(x, y, savedWidth, savedHeight, savedDensity, savedRotation, startId)
-            }
-            earlyAlarmRunnable = runnable
-            mainHandler.postDelayed(runnable, remaining)
-        } else {
-            dispatchAtTarget(x, y, savedWidth, savedHeight, savedDensity, savedRotation, startId)
-        }
+        Log.i(TAG, "Execution service ready; target in ${targetElapsed - SystemClock.elapsedRealtime()}ms")
+        startPrecisionWait(x, y, savedWidth, savedHeight, savedDensity, savedRotation, startId)
         return START_NOT_STICKY
     }
 
-    private fun dispatchAtTarget(
-        x: Int,
-        y: Int,
-        savedWidth: Int,
-        savedHeight: Int,
-        savedDensity: Int,
-        savedRotation: Int,
-        startId: Int
+    /** Waits off the main thread. The final 2ms use short parks, never an unbounded busy-spin. */
+    private fun startPrecisionWait(
+        x: Int, y: Int, savedWidth: Int, savedHeight: Int,
+        savedDensity: Int, savedRotation: Int, startId: Int
     ) {
-        // Handler scheduling itself can run slightly early; never dispatch before target.
-        val remaining = targetElapsed - SystemClock.elapsedRealtime()
-        if (remaining > 0L) {
-            val runnable = Runnable {
-                earlyAlarmRunnable = null
-                dispatchAtTarget(x, y, savedWidth, savedHeight, savedDensity, savedRotation, startId)
+        precisionWaitThread = Thread({
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
+                while (!Thread.currentThread().isInterrupted) {
+                    if (!getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
+                            .getBoolean("active", false)) return@Thread
+                    val remainingNanos = (targetElapsed - SystemClock.elapsedRealtime()) * 1_000_000L
+                    if (remainingNanos <= 0L) break
+                    // Coarse wait in <=1ms parks; tighten to <=100us in the final 2ms.
+                    LockSupport.parkNanos(minOf(remainingNanos, if (remainingNanos <= 2_000_000L) 100_000L else 1_000_000L))
+                }
+                if (Thread.currentThread().isInterrupted) return@Thread
+                if (!getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
+                        .getBoolean("active", false)) return@Thread
+
+                // Recheck the display at the last possible point, then call the thread-safe
+                // AccessibilityService.dispatchGesture API without another main-queue hop.
+                if (!isDisplayValid(x, y, savedWidth, savedHeight, savedDensity, savedRotation)) {
+                    mainHandler.post { failAndStop("执行时屏幕方向或显示参数发生变化，已取消以避免误点", startId) }
+                    return@Thread
+                }
+                val accessibility = ScheduledClickAccessibilityService.instance
+                if (accessibility == null) {
+                    mainHandler.post { failAndStop("无障碍服务未连接，未执行点击", startId) }
+                    return@Thread
+                }
+
+                dispatchElapsed = SystemClock.elapsedRealtime()
+                val dispatchEpoch = System.currentTimeMillis()
+                val dispatchError = dispatchElapsed - targetElapsed
+                val timeoutRunnable = Runnable {
+                    finish(
+                        buildDiagnosticStatus("无障碍手势派发回调超时，执行结果未知", dispatchError, null),
+                        false, dispatchEpoch, System.currentTimeMillis()
+                    )
+                    releaseExecutionWakeLock()
+                    stopSelf(startId)
+                }
+                mainHandler.post {
+                    gestureTimeout = timeoutRunnable
+                    mainHandler.postDelayed(timeoutRunnable, GESTURE_TIMEOUT_MS)
+                }
+
+                try {
+                    accessibility.dispatchTap(x.toFloat(), y.toFloat()) { success ->
+                        val completedElapsed = SystemClock.elapsedRealtime()
+                        val completedEpoch = System.currentTimeMillis()
+                        mainHandler.post {
+                            mainHandler.removeCallbacks(timeoutRunnable)
+                            gestureTimeout = null
+                            val status = buildDiagnosticStatus(
+                                if (success) "手势执行完成" else "无障碍手势被取消或未接受",
+                                dispatchError, completedElapsed
+                            )
+                            Log.i(TAG, status)
+                            finish(status, success, dispatchEpoch, completedEpoch)
+                            releaseExecutionWakeLock()
+                            stopSelf(startId)
+                        }
+                    }
+                } catch (error: Exception) {
+                    Log.e(TAG, "Accessibility gesture dispatch failed", error)
+                    mainHandler.post {
+                        mainHandler.removeCallbacks(timeoutRunnable)
+                        gestureTimeout = null
+                        finish(
+                            buildDiagnosticStatus("无障碍手势派发异常：${error.javaClass.simpleName}", dispatchError, null),
+                            false, dispatchEpoch, System.currentTimeMillis()
+                        )
+                        releaseExecutionWakeLock()
+                        stopSelf(startId)
+                    }
+                }
+            } catch (error: Exception) {
+                Log.e(TAG, "Precision wait failed", error)
+                mainHandler.post { failAndStop("定时等待失败：${error.javaClass.simpleName}", startId) }
             }
-            earlyAlarmRunnable = runnable
-            mainHandler.postDelayed(runnable, remaining)
-            return
-        }
-
-        if (!isDisplayValid(x, y, savedWidth, savedHeight, savedDensity, savedRotation)) {
-            failAndStop("执行时屏幕方向或显示参数发生变化，已取消以避免误点", startId)
-            return
-        }
-
-        val accessibility = ScheduledClickAccessibilityService.instance
-        if (accessibility == null) {
-            failAndStop("无障碍服务未连接，未执行点击", startId)
-            return
-        }
-
-        dispatchElapsed = SystemClock.elapsedRealtime()
-        dispatchEpoch = System.currentTimeMillis()
-        val dispatchError = dispatchElapsed - targetElapsed
-        val timeoutRunnable = Runnable {
-            finish(
-                buildDiagnosticStatus("无障碍手势派发回调超时，执行结果未知", dispatchError, null),
-                false,
-                dispatchEpoch,
-                System.currentTimeMillis()
-            )
-            releaseExecutionWakeLock()
-            stopSelf(startId)
-        }
-        gestureTimeout = timeoutRunnable
-        mainHandler.postDelayed(timeoutRunnable, GESTURE_TIMEOUT_MS)
-
-        try {
-            accessibility.dispatchTap(x.toFloat(), y.toFloat()) { success ->
-                mainHandler.removeCallbacks(timeoutRunnable)
-                gestureTimeout = null
-                val completedElapsed = SystemClock.elapsedRealtime()
-                val completedEpoch = System.currentTimeMillis()
-                val status = buildDiagnosticStatus(
-                    if (success) "手势执行完成" else "无障碍手势被取消或未接受",
-                    dispatchError,
-                    completedElapsed
-                )
-                Log.i(TAG, status)
-                finish(status, success, dispatchEpoch, completedEpoch)
-                releaseExecutionWakeLock()
-                stopSelf(startId)
-            }
-        } catch (error: Exception) {
-            mainHandler.removeCallbacks(timeoutRunnable)
-            gestureTimeout = null
-            Log.e(TAG, "Accessibility gesture dispatch failed", error)
-            finish(
-                buildDiagnosticStatus("无障碍手势派发异常：${error.javaClass.simpleName}", dispatchError, null),
-                false,
-                dispatchEpoch,
-                System.currentTimeMillis()
-            )
-            releaseExecutionWakeLock()
-            stopSelf(startId)
+        }, "ScheduledClickPrecisionWait").apply {
+            isDaemon = true
+            start()
         }
     }
 
@@ -185,7 +185,7 @@ class ScheduledClickExecutionService : Service() {
         val serviceDelay = if (alarmReceivedElapsed > 0L) serviceStartElapsed - alarmReceivedElapsed else null
         val completionDelay = completedElapsed?.minus(targetElapsed)
         fun value(value: Long?): String = value?.let { if (it >= 0L) "+${it}" else it.toString() } ?: "未知"
-        return "$prefix；派发${value(dispatchErrorMs)}ms；闹钟${value(alarmDelay)}ms；服务启动${value(serviceDelay)}ms；手势回调${value(completionDelay)}ms"
+        return "$prefix；派发${value(dispatchErrorMs)}ms；预唤醒${value(alarmDelay)}ms；服务启动${value(serviceDelay)}ms；手势回调${value(completionDelay)}ms"
     }
 
     private fun failAndStop(message: String, startId: Int) {
@@ -196,12 +196,8 @@ class ScheduledClickExecutionService : Service() {
 
     @Suppress("DEPRECATION")
     private fun isDisplayValid(
-        x: Int,
-        y: Int,
-        savedWidth: Int,
-        savedHeight: Int,
-        savedDensity: Int,
-        savedRotation: Int
+        x: Int, y: Int, savedWidth: Int, savedHeight: Int,
+        savedDensity: Int, savedRotation: Int
     ): Boolean {
         val metrics = android.util.DisplayMetrics()
         val display = (getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay
@@ -220,7 +216,7 @@ class ScheduledClickExecutionService : Service() {
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("定时点击任务")
-            .setContentText("正在执行预定点击")
+            .setContentText("正在准备预定点击")
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()
@@ -265,8 +261,8 @@ class ScheduledClickExecutionService : Service() {
     }
 
     override fun onDestroy() {
-        earlyAlarmRunnable?.let { mainHandler.removeCallbacks(it) }
-        earlyAlarmRunnable = null
+        precisionWaitThread?.interrupt()
+        precisionWaitThread = null
         gestureTimeout?.let { mainHandler.removeCallbacks(it) }
         gestureTimeout = null
         releaseExecutionWakeLock()

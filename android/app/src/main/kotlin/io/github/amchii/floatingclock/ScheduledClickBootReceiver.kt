@@ -32,11 +32,12 @@ class ScheduledClickBootReceiver : BroadcastReceiver() {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or
             (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
         val pending = PendingIntent.getBroadcast(context, 9301, alarmIntent, flags)
+        val preWakeElapsed = maxOf(SystemClock.elapsedRealtime(), targetElapsed - PREWAKE_LEAD_MS)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, targetElapsed, pending)
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, preWakeElapsed, pending)
             } else {
-                alarmManager.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, targetElapsed, pending)
+                alarmManager.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, preWakeElapsed, pending)
             }
             Log.i(TAG, "Restored pending scheduled click after reboot")
         } catch (error: Exception) {
@@ -45,5 +46,5 @@ class ScheduledClickBootReceiver : BroadcastReceiver() {
         }
     }
 
-    companion object { private const val TAG = "ScheduledClickBoot" }
+    companion object { private const val TAG = "ScheduledClickBoot"; private const val PREWAKE_LEAD_MS = 300L }
 }

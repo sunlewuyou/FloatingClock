@@ -23,6 +23,8 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
+private const val PREWAKE_LEAD_MS = 300L
+
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "floating_clock"
     private lateinit var channel: MethodChannel
@@ -240,10 +242,12 @@ class MainActivity : FlutterActivity() {
                             .putString("status", "等待执行").apply()
                         val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
                         val pending = clickPendingIntent()
+                        // Start the executor before the target; it must still guard dispatch until targetElapsed.
+                        val preWakeElapsed = maxOf(SystemClock.elapsedRealtime(), targetElapsed - PREWAKE_LEAD_MS)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            alarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, targetElapsed, pending)
+                            alarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, preWakeElapsed, pending)
                         } else {
-                            alarmManager.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, targetElapsed, pending)
+                            alarmManager.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, preWakeElapsed, pending)
                         }
                         result.success(true)
                     } catch (error: Exception) {

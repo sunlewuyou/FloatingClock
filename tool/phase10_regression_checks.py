@@ -19,10 +19,14 @@ checks = [
     ("crosshair draws both axes on one clipped Canvas", "android/app/src/main/kotlin/io/github/amchii/floatingclock/CoordinatePickerService.kt", "canvas.drawLine(0f, localY, width.toFloat(), localY, paint)\n        canvas.drawLine(localX, 0f, localX, height.toFloat(), paint)"),
     ("crosshair transform uses screen and window origin", "android/app/src/main/kotlin/io/github/amchii/floatingclock/CoordinatePickerService.kt", "screenToWindowLocal(screenX.toInt(), screenY.toInt(), originX.toInt(), originY.toInt())"),
     ("alarm receiver records delivery timestamp before service startup", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickReceiver.kt", "putLong(\"alarmReceivedElapsedRealtime\", SystemClock.elapsedRealtime())"),
-    ("early alarm delivery waits asynchronously instead of busy-spinning", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "mainHandler.postDelayed(runnable, remaining)"),
-    ("dispatch path rechecks target against monotonic clock", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "val remaining = targetElapsed - SystemClock.elapsedRealtime()"),
+    ("task alarm is scheduled 300ms early without changing target elapsed time", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", "targetElapsed - PREWAKE_LEAD_MS"),
+    ("boot restore uses the same early-wake lead", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickBootReceiver.kt", "targetElapsed - PREWAKE_LEAD_MS"),
+    ("precision wait runs off the main thread", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "Thread({"),
+    ("precision wait uses bounded parks rather than an unbounded busy-spin", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "LockSupport.parkNanos(minOf(remainingNanos"),
+    ("dispatch path rechecks target against monotonic clock", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "val remainingNanos = (targetElapsed - SystemClock.elapsedRealtime())"),
+    ("duplicate service starts are ignored", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "if (executionStarted) return START_NOT_STICKY"),
     ("screen geometry is validated again immediately before dispatch", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "if (!isDisplayValid(x, y, savedWidth, savedHeight, savedDensity, savedRotation))"),
-    ("on-device status reports alarm service dispatch and callback delays", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "派发${value(dispatchErrorMs)}ms；闹钟${value(alarmDelay)}ms；服务启动${value(serviceDelay)}ms；手势回调${value(completionDelay)}ms"),
+    ("on-device status reports prewake service dispatch and callback delays", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "派发${value(dispatchErrorMs)}ms；预唤醒${value(alarmDelay)}ms；服务启动${value(serviceDelay)}ms；手势回调${value(completionDelay)}ms"),
     ("task page exposes phone-copyable diagnostics", "lib/pages/scheduled_task_page.dart", "TextButton.icon(\n                onPressed: _copyTaskDiagnostics"),
 ]
 failures = []
