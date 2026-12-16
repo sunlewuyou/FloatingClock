@@ -34,6 +34,7 @@ class ScheduledClickExecutionService : Service() {
     private var serviceStartElapsedNanos = 0L
     private var waitThreadStartElapsedNanos = 0L
     private var precisionWindowElapsedNanos = 0L
+    private var precisionWindowSampleStatus = PRECISION_SAMPLE_NOT_RECORDED
     private var targetElapsed = 0L
     private var targetElapsedNanos = 0L
     private var targetEpoch = 0L
@@ -116,7 +117,15 @@ class ScheduledClickExecutionService : Service() {
                             .getBoolean("active", false)) return@Thread
                     val nowNanos = SystemClock.elapsedRealtimeNanos()
                     val remainingNanos = targetElapsedNanos - nowNanos
-                    if (remainingNanos <= 0L) break
+                    if (remainingNanos <= 0L) {
+                        // The coarse park may wake after the target and skip every sample
+                        // inside the final 2ms window. Record that explicitly; never invent
+                        // a precision-window timestamp from the dispatch timestamp.
+                        if (precisionWindowElapsedNanos == 0L) {
+                            precisionWindowSampleStatus = PRECISION_SAMPLE_CROSSED_WITHOUT_SAMPLE
+                        }
+                        break
+                    }
                     if (remainingNanos <= PRECISION_WINDOW_NANOS && precisionWindowElapsedNanos == 0L) {
                         precisionWindowElapsedNanos = nowNanos
                     }
@@ -212,12 +221,18 @@ class ScheduledClickExecutionService : Service() {
         val serviceDelayNanos = if (alarmReceivedElapsedNanos > 0L) serviceStartElapsedNanos - alarmReceivedElapsedNanos else null
         val waitThreadDelayNanos = if (waitThreadStartElapsedNanos > 0L) waitThreadStartElapsedNanos - serviceStartElapsedNanos else null
         val precisionWindowDelayNanos = if (precisionWindowElapsedNanos > 0L) precisionWindowElapsedNanos - targetElapsedNanos else null
+        val precisionWindowText = if (precisionWindowDelayNanos != null) {
+            "${value(precisionWindowDelayNanos)}ms"
+        } else when (precisionWindowSampleStatus) {
+            PRECISION_SAMPLE_CROSSED_WITHOUT_SAMPLE -> "跨过窗口未采样"
+            else -> "未记录"
+        }
         val completionDelayNanos = completedElapsedNanos?.minus(targetElapsedNanos)
         fun value(nanos: Long?): String = nanos?.let {
             val millis = it.toDouble() / NANOS_PER_MILLI.toDouble()
             String.format(Locale.US, "%+.2f", millis)
         } ?: "未知"
-        return "$prefix；派发${value(dispatchErrorNanos)}ms；预唤醒${value(alarmDelayNanos)}ms；服务启动${value(serviceDelayNanos)}ms；等待线程启动${value(waitThreadDelayNanos)}ms；精度窗口${value(precisionWindowDelayNanos)}ms；手势回调${value(completionDelayNanos)}ms；回调耗时${value(callbackDurationNanos)}ms"
+        return "$prefix；派发${value(dispatchErrorNanos)}ms；预唤醒${value(alarmDelayNanos)}ms；服务启动${value(serviceDelayNanos)}ms；等待线程启动${value(waitThreadDelayNanos)}ms；精度窗口$precisionWindowText；手势回调${value(completionDelayNanos)}ms；回调耗时${value(callbackDurationNanos)}ms"
     }
 
     private fun failAndStop(message: String, startId: Int) {
@@ -269,6 +284,7 @@ class ScheduledClickExecutionService : Service() {
             .putLong("dispatchElapsedRealtimeNanos", dispatchElapsedNanos)
             .putLong("waitThreadStartElapsedRealtimeNanos", waitThreadStartElapsedNanos)
             .putLong("precisionWindowElapsedRealtimeNanos", precisionWindowElapsedNanos)
+            .putString("precisionWindowSampleStatus", precisionWindowSampleStatus)
             .putLong("dispatchEpochMs", dispatchEpoch)
             .putLong("completedEpochMs", completedEpoch)
             .apply()
@@ -315,6 +331,8 @@ class ScheduledClickExecutionService : Service() {
         private const val PRECISION_WINDOW_NANOS = 2_000_000L
         private const val COARSE_PARK_MAX_NANOS = 5_000_000L
         private const val FINAL_PARK_NANOS = 100_000L
+        private const val PRECISION_SAMPLE_NOT_RECORDED = "not_recorded"
+        private const val PRECISION_SAMPLE_CROSSED_WITHOUT_SAMPLE = "crossed_without_sample"
         const val ACTION_TASK_FINISHED = "io.github.amchii.floatingclock.SCHEDULED_CLICK_FINISHED"
     }
 }
