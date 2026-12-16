@@ -276,6 +276,8 @@ class ScheduledClickExecutionService : Service() {
             .putExtra("success", success).putExtra("status", status)
             .putExtra("dispatchEpochMs", dispatchEpoch).putExtra("completedEpochMs", completedEpoch)
         sendBroadcast(update)
+        // The long-lived screen-on lock is no longer needed once the task is terminal.
+        stopService(Intent(this, ScheduledTaskKeepAwakeService::class.java))
         stopForegroundCompat()
     }
 

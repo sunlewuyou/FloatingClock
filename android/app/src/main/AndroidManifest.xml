@@ -65,6 +65,14 @@
         </service>
         <service android:name=".CoordinatePickerService" android:exported="false" />
         <service
+            android:name=".ScheduledTaskKeepAwakeService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="用户主动运行定时点击任务期间保持屏幕点亮" />
+        </service>
+        <service
             android:name=".ScheduledClickExecutionService"
             android:exported="false"
             android:foregroundServiceType="specialUse">

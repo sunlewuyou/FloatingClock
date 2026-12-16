@@ -258,8 +258,17 @@ class MainActivity : FlutterActivity() {
                         } else {
                             alarmManager.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, preWakeElapsed, pending)
                         }
+                        // Start a separate foreground service immediately, not 300ms before
+                        // the target. Its SCREEN_BRIGHT_WAKE_LOCK protects the entire wait.
+                        val keepAwakeIntent = Intent(this, ScheduledTaskKeepAwakeService::class.java)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(keepAwakeIntent)
+                        else startService(keepAwakeIntent)
                         result.success(true)
                     } catch (error: Exception) {
+                        try {
+                            (getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(clickPendingIntent())
+                            stopService(Intent(this, ScheduledTaskKeepAwakeService::class.java))
+                        } catch (_: Exception) { }
                         getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
                             .edit().putBoolean("active", false).putString("status", "创建任务失败").apply()
                         result.error("SCHEDULE_FAILED", error.localizedMessage ?: "无法创建定时任务", null)
@@ -344,6 +353,7 @@ class MainActivity : FlutterActivity() {
                         val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
                         alarmManager.cancel(clickPendingIntent())
                         stopService(Intent(this, ScheduledClickExecutionService::class.java))
+                        stopService(Intent(this, ScheduledTaskKeepAwakeService::class.java))
                         getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
                             .edit().putBoolean("active", false).putString("status", "已停止").apply()
                         result.success(true)

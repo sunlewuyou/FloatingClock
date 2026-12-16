@@ -44,6 +44,13 @@ checks = [
     ("alarm receiver records delivery marker before execution service startup", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickReceiver.kt", '.putLong("alarmReceivedEpochMs", System.currentTimeMillis())\n            .apply()'),
     ("task diagnostics expose last sync time and latest measured offset", "lib/pages/scheduled_task_page.dart", "'最近测得偏移：${_lastQueriedOffsetMillis}ms'"),
     ("native task state exposes source resync metadata", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", '"lastQueriedSourceOffsetMillis" to prefs.getLong("lastQueriedSourceOffsetMillis"'),
+    ("screen-on foreground service starts when the task is created", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", "startForegroundService(keepAwakeIntent)"),
+    ("screen-on service uses a display wake lock rather than a CPU-only lock", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledTaskKeepAwakeService.kt", "PowerManager.SCREEN_BRIGHT_WAKE_LOCK"),
+    ("screen-on lock is retained until explicit service shutdown", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledTaskKeepAwakeService.kt", "lock.acquire()"),
+    ("task completion releases the screen-on service", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "stopService(Intent(this, ScheduledTaskKeepAwakeService::class.java))"),
+    ("task cancellation releases the screen-on service", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", "stopService(Intent(this, ScheduledTaskKeepAwakeService::class.java))"),
+    ("Android manifest registers the screen-on foreground service", "android/app/src/main/AndroidManifest.xml", 'android:name=".ScheduledTaskKeepAwakeService"'),
+    ("screen-on service declares Android 14 special-use subtype", "android/app/src/main/AndroidManifest.xml", "用户主动运行定时点击任务期间保持屏幕点亮"),
 ]
 failures = []
 for label, relative, expected in checks:
