@@ -72,14 +72,6 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="执行用户主动创建的单次定时坐标点击任务" />
         </service>
-        <service
-            android:name=".ScheduledTaskKeepAwakeService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="保持屏幕唤醒以等待用户主动创建的定时点击任务执行" />
-        </service>
         <receiver android:name=".ScheduledClickReceiver" android:exported="false" />
         <receiver android:name=".ScheduledClickBootReceiver" android:enabled="true" android:exported="true">
             <intent-filter>

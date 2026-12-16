@@ -227,6 +227,10 @@ class MainActivity : FlutterActivity() {
                         val prefs = getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
                         prefs.edit().putBoolean("active", true).putLong("targetSystemEpochMs", target)
                             .putLong("targetElapsedRealtime", targetElapsed)
+                            .putLong("alarmReceivedElapsedRealtime", 0L).putLong("alarmReceivedEpochMs", 0L)
+                            .putLong("serviceStartElapsedRealtime", 0L).putLong("serviceStartEpochMs", 0L)
+                            .putLong("dispatchElapsedRealtime", 0L).putLong("dispatchEpochMs", 0L)
+                            .putLong("completedEpochMs", 0L)
                             .putLong("sourceOffsetMillis", sourceOffsetMillis)
                             .putInt("x", x).putInt("y", y)
                             .putInt("screenWidth", coordinateWidth).putInt("screenHeight", coordinateHeight)
@@ -241,15 +245,8 @@ class MainActivity : FlutterActivity() {
                         } else {
                             alarmManager.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, targetElapsed, pending)
                         }
-                        // Keep the display awake from task creation until completion/cancellation.
-                        val keepAwakeIntent = Intent(this, ScheduledTaskKeepAwakeService::class.java)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(keepAwakeIntent)
-                        else startService(keepAwakeIntent)
                         result.success(true)
                     } catch (error: Exception) {
-                        val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-                        alarmManager.cancel(clickPendingIntent())
-                        stopService(Intent(this, ScheduledTaskKeepAwakeService::class.java))
                         getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
                             .edit().putBoolean("active", false).putString("status", "创建任务失败").apply()
                         result.error("SCHEDULE_FAILED", error.localizedMessage ?: "无法创建定时任务", null)
@@ -260,7 +257,6 @@ class MainActivity : FlutterActivity() {
                         val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
                         alarmManager.cancel(clickPendingIntent())
                         stopService(Intent(this, ScheduledClickExecutionService::class.java))
-                        stopService(Intent(this, ScheduledTaskKeepAwakeService::class.java))
                         getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
                             .edit().putBoolean("active", false).putString("status", "已停止").apply()
                         result.success(true)

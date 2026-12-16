@@ -18,16 +18,12 @@ checks = [
     ("PiP clock timer stays active while paused", "lib/pages/home_page.dart", "if (!_isInPiP) {\n        _uiTimer?.cancel();\n        _uiTimer = null;"),
     ("crosshair draws both axes on one clipped Canvas", "android/app/src/main/kotlin/io/github/amchii/floatingclock/CoordinatePickerService.kt", "canvas.drawLine(0f, localY, width.toFloat(), localY, paint)\n        canvas.drawLine(localX, 0f, localX, height.toFloat(), paint)"),
     ("crosshair transform uses screen and window origin", "android/app/src/main/kotlin/io/github/amchii/floatingclock/CoordinatePickerService.kt", "screenToWindowLocal(screenX.toInt(), screenY.toInt(), originX.toInt(), originY.toInt())"),
-    ("scheduled task keep-awake service uses a screen-level dim wake lock", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledTaskKeepAwakeService.kt", "PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP"),
-    ("keep-awake service avoids duplicate wake-lock acquisition", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledTaskKeepAwakeService.kt", "if (screenWakeLock?.isHeld == true) return"),
-    ("keep-awake service releases lock on destruction", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledTaskKeepAwakeService.kt", "override fun onDestroy() {\n        releaseScreenWakeLock()"),
-    ("schedule starts keep-awake after alarm scheduling", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", "startForegroundService(keepAwakeIntent)"),
-    ("manual cancellation stops keep-awake service", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", "stopService(Intent(this, ScheduledTaskKeepAwakeService::class.java))"),
-    ("schedule failure cancels alarm and stops keep-awake service", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", "alarmManager.cancel(clickPendingIntent())\n                        stopService(Intent(this, ScheduledTaskKeepAwakeService::class.java))"),
-    ("task completion stops keep-awake service", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "stopService(Intent(this, ScheduledTaskKeepAwakeService::class.java))"),
-    ("executor startup failure stops keep-awake service", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickReceiver.kt", "context.stopService(Intent(context, ScheduledTaskKeepAwakeService::class.java))"),
-    ("reboot restoration attempts to resume keep-awake", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickBootReceiver.kt", "startForegroundService(keepAwakeIntent)"),
-    ("keep-awake foreground service is declared as special use", "android/app/src/main/AndroidManifest.xml", 'android:name=".ScheduledTaskKeepAwakeService"'),
+    ("alarm receiver records delivery timestamp before service startup", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickReceiver.kt", "putLong(\"alarmReceivedElapsedRealtime\", SystemClock.elapsedRealtime())"),
+    ("early alarm delivery waits asynchronously instead of busy-spinning", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "mainHandler.postDelayed(runnable, remaining)"),
+    ("dispatch path rechecks target against monotonic clock", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "val remaining = targetElapsed - SystemClock.elapsedRealtime()"),
+    ("screen geometry is validated again immediately before dispatch", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "if (!isDisplayValid(x, y, savedWidth, savedHeight, savedDensity, savedRotation))"),
+    ("on-device status reports alarm service dispatch and callback delays", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "派发${value(dispatchErrorMs)}ms；闹钟${value(alarmDelay)}ms；服务启动${value(serviceDelay)}ms；手势回调${value(completionDelay)}ms"),
+    ("task page exposes phone-copyable diagnostics", "lib/pages/scheduled_task_page.dart", "TextButton.icon(\n                onPressed: _copyTaskDiagnostics"),
 ]
 failures = []
 for label, relative, expected in checks:

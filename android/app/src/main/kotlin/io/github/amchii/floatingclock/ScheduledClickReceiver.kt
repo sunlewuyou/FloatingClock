@@ -4,12 +4,18 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 
 class ScheduledClickReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean("active", false)) return
+        // Capture alarm delivery immediately, before service startup adds more latency.
+        prefs.edit()
+            .putLong("alarmReceivedElapsedRealtime", SystemClock.elapsedRealtime())
+            .putLong("alarmReceivedEpochMs", System.currentTimeMillis())
+            .apply()
         val serviceIntent = Intent(context, ScheduledClickExecutionService::class.java)
             .putExtra("targetSystemEpochMs", prefs.getLong("targetSystemEpochMs", 0L))
             .putExtra("targetElapsedRealtime", prefs.getLong("targetElapsedRealtime", 0L))
@@ -27,7 +33,6 @@ class ScheduledClickReceiver : BroadcastReceiver() {
             Log.e("ScheduledClickReceiver", "Unable to start click executor", error)
             val status = "启动执行服务失败：${error.javaClass.simpleName}"
             prefs.edit().putBoolean("active", false).putString("status", status).apply()
-            context.stopService(Intent(context, ScheduledTaskKeepAwakeService::class.java))
             context.sendBroadcast(Intent(ScheduledClickExecutionService.ACTION_TASK_FINISHED)
                 .setPackage(context.packageName).putExtra("success", false).putExtra("status", status))
         }

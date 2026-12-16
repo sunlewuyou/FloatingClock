@@ -315,6 +315,18 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
       '${value.year.toString().padLeft(4, '0')}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')} '
       '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}:${value.second.toString().padLeft(2, '0')}.${value.millisecond.toString().padLeft(3, '0')}';
 
+  Future<void> _copyTaskDiagnostics() async {
+    final report = [
+      '定时点击诊断',
+      '状态：$_taskStatus',
+      if (_taskTargetLabel.isNotEmpty) '目标：$_taskTargetLabel',
+      '时间源：$_taskSourceLabel',
+      '校准偏移：${_effectiveOffsetMillis}ms',
+    ].join('\n');
+    await Clipboard.setData(ClipboardData(text: report));
+    if (mounted) _showMessage('诊断信息已复制，可直接粘贴发送');
+  }
+
   Future<void> _toggleTask() async {
     if (_busy) return;
     setState(() => _busy = true);
@@ -479,7 +491,16 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
             ),
           _PermissionRow(label: '精确闹钟权限', enabled: _exactAlarmAllowed, actionLabel: '去授权', onTap: () async { await _channel.invokeMethod('requestExactAlarmPermission'); }),
           const Divider(),
-          Text('状态：$_taskStatus'),
+          SelectableText('状态：$_taskStatus'),
+          if (_taskStatus != '尚未创建任务')
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: _copyTaskDiagnostics,
+                icon: const Icon(Icons.copy, size: 18),
+                label: const Text('复制诊断信息'),
+              ),
+            ),
           if (_taskActive) const Text('任务已创建，坐标和目标时间已固定；如需修改，请先停止当前任务。'),
           if (_taskActive) ...[
             Text('目标：$_taskTargetLabel'),
@@ -493,7 +514,7 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
           const SizedBox(height: 8),
           Text('兼容性：无障碍手势派发需要 Android 7.0（API 24）及以上；Android 6.x 及更低版本不具备此系统接口。', style: Theme.of(context).textTheme.bodySmall),
           const SizedBox(height: 4),
-          Text('说明：Android 系统闹钟、设备负载和无障碍手势派发均可能产生延迟。应用会记录手势派发时刻相对目标时刻的偏差，不承诺硬件级零误差。', style: Theme.of(context).textTheme.bodySmall),
+          Text('说明：Android 系统闹钟、设备负载和无障碍手势派发均可能产生延迟。状态会分别记录闹钟送达、服务启动、手势派发和手势回调的时间偏差；手势回调不等于屏幕实际触摸时刻，应用不承诺硬件级零误差。', style: Theme.of(context).textTheme.bodySmall),
         ]))),
       ])),
     );
