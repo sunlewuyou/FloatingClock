@@ -24,6 +24,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 private const val PREWAKE_LEAD_MS = 300L
+private const val MIN_OFFSET_REBASE_MS = 3L
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "floating_clock"
@@ -209,8 +210,11 @@ class MainActivity : FlutterActivity() {
                     val currentRotation = realDisplayRotation()
                     val targetLabel = call.argument<String>("targetLabel") ?: ""
                     val sourceOffsetMillis = call.argument<Number>("sourceOffsetMillis")?.toLong() ?: 0L
+                    val targetSourceEpoch = call.argument<Number>("targetSourceEpochMs")?.toLong() ?: 0L
                     val sourceLabel = call.argument<String>("sourceLabel") ?: ""
-                    if (target <= System.currentTimeMillis() || x < 0 || y < 0 || coordinateWidth <= 0 || coordinateHeight <= 0 || coordinateDensityDpi <= 0 || coordinateRotation < 0) {
+                    val sourceHost = call.argument<String>("sourceHost") ?: ""
+                    val sourceType = call.argument<Number>("sourceType")?.toInt() ?: -1
+                    if (targetSourceEpoch <= 0L || (sourceHost.isBlank() && sourceType != 0) || sourceType < 0 || target <= System.currentTimeMillis() || x < 0 || y < 0 || coordinateWidth <= 0 || coordinateHeight <= 0 || coordinateDensityDpi <= 0 || coordinateRotation < 0) {
                         result.error("INVALID_TASK", "目标时间必须在未来，坐标必须有效", null)
                         return@setMethodCallHandler
                     }
@@ -234,11 +238,16 @@ class MainActivity : FlutterActivity() {
                             .putLong("dispatchElapsedRealtime", 0L).putLong("dispatchEpochMs", 0L)
                             .putLong("completedEpochMs", 0L)
                             .putLong("sourceOffsetMillis", sourceOffsetMillis)
+                            .putLong("lastQueriedSourceOffsetMillis", sourceOffsetMillis)
+                            .putLong("targetSourceEpochMs", targetSourceEpoch)
+                            .putLong("lastSourceSyncEpochMs", System.currentTimeMillis())
+                            .putInt("sourceSyncCount", 1)
                             .putInt("x", x).putInt("y", y)
                             .putInt("screenWidth", coordinateWidth).putInt("screenHeight", coordinateHeight)
                             .putInt("densityDpi", coordinateDensityDpi).putInt("rotation", coordinateRotation)
                             .putString("coordinateName", coordinateName)
                             .putString("targetLabel", targetLabel).putString("sourceLabel", sourceLabel)
+                            .putString("sourceHost", sourceHost).putInt("sourceType", sourceType)
                             .putString("status", "等待执行").apply()
                         val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
                         val pending = clickPendingIntent()
@@ -254,6 +263,80 @@ class MainActivity : FlutterActivity() {
                         getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
                             .edit().putBoolean("active", false).putString("status", "创建任务失败").apply()
                         result.error("SCHEDULE_FAILED", error.localizedMessage ?: "无法创建定时任务", null)
+                    }
+                }
+                "updateScheduledClickTarget" -> {
+                    val prefs = getSharedPreferences(ScheduledClickReceiver.PREFS, Context.MODE_PRIVATE)
+                    if (!prefs.getBoolean("active", false)) {
+                        result.success(mapOf("updated" to false, "alreadyTriggered" to true))
+                        return@setMethodCallHandler
+                    }
+                    // Once the receiver has accepted the alarm, do not move the target
+                    // underneath the precision-wait thread that is already executing.
+                    if (prefs.getLong("alarmReceivedElapsedRealtime", 0L) > 0L) {
+                        result.success(mapOf("updated" to false, "alreadyTriggered" to true))
+                        return@setMethodCallHandler
+                    }
+                    val sourceTargetEpoch = prefs.getLong("targetSourceEpochMs", 0L)
+                    val newOffset = call.argument<Number>("sourceOffsetMillis")?.toLong()
+                    if (sourceTargetEpoch <= 0L || newOffset == null) {
+                        result.error("INVALID_TIME_SYNC", "缺少时间源目标或校准偏移", null)
+                        return@setMethodCallHandler
+                    }
+                    val nowEpoch = System.currentTimeMillis()
+                    val nowElapsed = SystemClock.elapsedRealtime()
+                    val newTargetSystemEpoch = sourceTargetEpoch - newOffset
+                    val delayMillis = newTargetSystemEpoch - nowEpoch
+                    // Preserve a past target in elapsedRealtime so the eventual
+                    // dispatch diagnostic still reports the true lateness.
+                    val newTargetElapsed = nowElapsed + delayMillis
+                    val oldOffset = prefs.getLong("sourceOffsetMillis", 0L)
+                    val oldTargetSystemEpoch = prefs.getLong("targetSystemEpochMs", 0L)
+                    val oldTargetElapsed = prefs.getLong("targetElapsedRealtime", 0L)
+                    val oldStatus = prefs.getString("status", "等待执行") ?: "等待执行"
+                    val syncCount = prefs.getInt("sourceSyncCount", 0) + 1
+                    val syncEpoch = nowEpoch
+                    // Avoid resetting an exact alarm for sub-3ms NTP jitter.
+                    // Apply a correction only when the measured source offset has
+                    // moved materially from the last applied calibration.
+                    val changed = kotlin.math.abs(newOffset - oldOffset) >= MIN_OFFSET_REBASE_MS
+                    try {
+                        val editor = prefs.edit()
+                            .putLong("lastQueriedSourceOffsetMillis", newOffset)
+                            .putLong("lastSourceSyncEpochMs", syncEpoch)
+                            .putInt("sourceSyncCount", syncCount)
+                        if (changed) {
+                            editor.putLong("sourceOffsetMillis", newOffset)
+                                .putLong("targetSystemEpochMs", newTargetSystemEpoch)
+                                .putLong("targetElapsedRealtime", newTargetElapsed)
+                                .putString("status", if (delayMillis <= 0L) "校时后目标已过，立即执行（迟到）" else "等待执行")
+                        }
+                        if (!editor.commit()) throw IllegalStateException("无法保存新的校时结果")
+                        if (changed) {
+                            val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                            val pending = clickPendingIntent()
+                            val preWakeElapsed = maxOf(nowElapsed, newTargetElapsed - PREWAKE_LEAD_MS)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                alarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, preWakeElapsed, pending)
+                            } else {
+                                alarmManager.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, preWakeElapsed, pending)
+                            }
+                        }
+                        result.success(mapOf(
+                            "updated" to changed,
+                            "alreadyTriggered" to false,
+                            "sourceOffsetMillis" to if (changed) newOffset else oldOffset,
+                            "lastSourceSyncEpochMs" to syncEpoch,
+                            "lastQueriedSourceOffsetMillis" to newOffset,
+                            "sourceSyncCount" to syncCount,
+                            "targetSystemEpochMs" to if (changed) newTargetSystemEpoch else oldTargetSystemEpoch
+                        ))
+                    } catch (error: Exception) {
+                        prefs.edit().putLong("sourceOffsetMillis", oldOffset)
+                            .putLong("targetSystemEpochMs", oldTargetSystemEpoch)
+                            .putLong("targetElapsedRealtime", oldTargetElapsed)
+                            .putString("status", oldStatus).commit()
+                        result.error("TIME_RESCHEDULE_FAILED", error.localizedMessage ?: "更新定时目标失败", null)
                     }
                 }
                 "cancelScheduledClick" -> {
@@ -274,6 +357,11 @@ class MainActivity : FlutterActivity() {
                         "targetLabel" to prefs.getString("targetLabel", ""),
                         "sourceOffsetMillis" to prefs.getLong("sourceOffsetMillis", 0L),
                         "sourceLabel" to prefs.getString("sourceLabel", ""),
+                        "sourceHost" to prefs.getString("sourceHost", ""),
+                        "sourceType" to prefs.getInt("sourceType", -1),
+                        "lastSourceSyncEpochMs" to prefs.getLong("lastSourceSyncEpochMs", 0L),
+                        "lastQueriedSourceOffsetMillis" to prefs.getLong("lastQueriedSourceOffsetMillis", prefs.getLong("sourceOffsetMillis", 0L)),
+                        "sourceSyncCount" to prefs.getInt("sourceSyncCount", 0),
                         "status" to prefs.getString("status", "")
                     ))
                 }

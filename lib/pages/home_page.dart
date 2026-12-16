@@ -65,6 +65,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final ValueNotifier<int> _clockTick = ValueNotifier<int>(0);
   Timer? _syncTimer;
   bool _isSyncing = false;
+  bool _syncRequestedWhileBusy = false;
 
   final List<TimeSource> _sources = [];
   int _selectedIndex = 0;
@@ -147,6 +148,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       // This also covers OEMs that delay or coalesce the stopped broadcast.
       _refreshOverlayStatus();
       _refreshPiPStatus();
+      _syncAllServers();
       if (_uiTimer == null) {
         _restartUiTimer();
       }
@@ -469,12 +471,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _syncAllServers() async {
     // Prevent the initial sync, periodic sync and resume callback from
     // launching overlapping requests against the same time sources.
-    if (!mounted || _isSyncing) return;
+    if (!mounted) return;
+    if (_isSyncing) {
+      _syncRequestedWhileBusy = true;
+      return;
+    }
     _isSyncing = true;
+    final refreshedOffsets = <String, int>{};
     try {
       for (final source in List<TimeSource>.of(_sources)) {
         if (!mounted) return;
-        if (source.isSystem || !_sources.contains(source)) continue;
+        if (!_sources.contains(source)) continue;
+        if (source.isSystem) {
+          refreshedOffsets[_scheduledSourceKey(source.type.index, source.host)] = 0;
+          continue;
+        }
 
         int? offset;
         if (source.type == TimeSourceType.ntp) {
@@ -485,6 +496,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
         if (!mounted) return;
         if (offset != null && _sources.contains(source)) {
+          refreshedOffsets[_scheduledSourceKey(source.type.index, source.host)] = offset;
           setState(() {
             source.offsetMillis = offset!;
             source.lastSync = DateTime.now();
@@ -494,8 +506,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               '${source.type == TimeSourceType.ntp ? 'NTP' : 'HTTP'}: sync failed for ${source.host}');
         }
       }
+      await _updateActiveScheduledTaskOffset(refreshedOffsets);
     } finally {
       _isSyncing = false;
+      if (_syncRequestedWhileBusy && mounted) {
+        _syncRequestedWhileBusy = false;
+        unawaited(_syncAllServers());
+      }
+    }
+  }
+
+  String _scheduledSourceKey(int type, String host) => '$type:$host';
+
+  Future<void> _updateActiveScheduledTaskOffset(Map<String, int> refreshedOffsets) async {
+    if (!mounted || refreshedOffsets.isEmpty) return;
+    try {
+      final state = await _channel.invokeMapMethod<Object?, Object?>('getScheduledTaskState');
+      if (!mounted || state == null || state['active'] != true) return;
+      final type = (state['sourceType'] as num?)?.toInt();
+      final host = state['sourceHost']?.toString();
+      if (type == null || host == null || (host.isEmpty && type != TimeSourceType.system.index)) return;
+      final offset = refreshedOffsets[_scheduledSourceKey(type, host)];
+      if (offset == null) return; // Preserve the last good calibration on sync failure.
+      final result = await _channel.invokeMapMethod<Object?, Object?>(
+        'updateScheduledClickTarget',
+        {'sourceOffsetMillis': offset},
+      );
+      if (result?['updated'] == true) {
+        debugPrint('Scheduled target rebased using fresh time-source offset: $offset ms');
+      }
+    } on PlatformException catch (error) {
+      debugPrint('Unable to refresh scheduled target offset: $error');
     }
   }
 
@@ -1012,6 +1053,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               await Navigator.of(context).push(MaterialPageRoute<void>(
                 builder: (_) => ScheduledTaskPage(
                   sourceLabel: sourceLabel,
+                  sourceHost: source.host,
+                  sourceType: source.type.index,
                   offsetMillis: source.isSystem ? 0 : source.offsetMillis,
                   refreshOffset: () => _refreshOffsetForScheduledTask(source),
                 ),

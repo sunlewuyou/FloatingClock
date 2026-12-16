@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -32,8 +33,10 @@ class _SavedCoordinate {
 }
 
 class ScheduledTaskPage extends StatefulWidget {
-  const ScheduledTaskPage({super.key, required this.sourceLabel, required this.offsetMillis, required this.refreshOffset});
+  const ScheduledTaskPage({super.key, required this.sourceLabel, required this.sourceHost, required this.sourceType, required this.offsetMillis, required this.refreshOffset});
   final String sourceLabel;
+  final String sourceHost;
+  final int sourceType;
   final int offsetMillis;
   final Future<int?> Function() refreshOffset;
 
@@ -64,6 +67,11 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
   bool _taskActive = false;
   int _effectiveOffsetMillis = 0;
   bool _busy = false;
+  Timer? _taskStateTimer;
+  int _lastSourceSyncEpochMs = 0;
+  int _sourceSyncCount = 0;
+  int _lastQueriedOffsetMillis = 0;
+  String _timeSyncStatus = '尚未同步';
   String _taskStatus = '尚未创建任务';
   String _taskTargetLabel = '';
   String _taskSourceLabel = '';
@@ -88,6 +96,8 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
     _yController.dispose();
     _secondController.dispose();
     _millisecondController.dispose();
+    _taskStateTimer?.cancel();
+    _taskStateTimer = null;
     _removePlatformListener?.call();
     _removePlatformListener = null;
     super.dispose();
@@ -97,8 +107,22 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _refreshPermissions();
-      _refreshTaskState();
+      _refreshTaskState().then((_) => _syncTaskStatePoller());
+    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+      _taskStateTimer?.cancel();
+      _taskStateTimer = null;
     }
+  }
+
+  void _syncTaskStatePoller() {
+    if (!mounted || !_taskActive) {
+      _taskStateTimer?.cancel();
+      _taskStateTimer = null;
+      return;
+    }
+    _taskStateTimer ??= Timer.periodic(const Duration(seconds: 15), (_) {
+      _refreshTaskState();
+    });
   }
 
   Future<void> _refreshTaskState() async {
@@ -111,7 +135,12 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
         _taskTargetLabel = state['targetLabel']?.toString() ?? _taskTargetLabel;
         _effectiveOffsetMillis = (state['sourceOffsetMillis'] as num?)?.toInt() ?? _effectiveOffsetMillis;
         _taskSourceLabel = state['sourceLabel']?.toString() ?? _taskSourceLabel;
+        _lastSourceSyncEpochMs = (state['lastSourceSyncEpochMs'] as num?)?.toInt() ?? _lastSourceSyncEpochMs;
+        _sourceSyncCount = (state['sourceSyncCount'] as num?)?.toInt() ?? _sourceSyncCount;
+        _lastQueriedOffsetMillis = (state['lastQueriedSourceOffsetMillis'] as num?)?.toInt() ?? _effectiveOffsetMillis;
+        _timeSyncStatus = _sourceSyncCount > 1 ? '任务期间已自动校时' : '已完成初始校时';
       });
+      _syncTaskStatePoller();
     } on PlatformException catch (error) {
       debugPrint('Unable to refresh scheduled task state: $error');
     }
@@ -140,6 +169,8 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
       final args = call.arguments is Map ? Map<Object?, Object?>.from(call.arguments as Map) : <Object?, Object?>{};
       setState(() {
         _taskActive = false;
+        _taskStateTimer?.cancel();
+        _taskStateTimer = null;
         _busy = false;
         _taskStatus = args['status']?.toString() ?? '任务已结束';
       });
@@ -233,7 +264,12 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
           _taskStatus = state['status']?.toString() ?? _taskStatus;
           _taskTargetLabel = state['targetLabel']?.toString() ?? '';
           _taskSourceLabel = state['sourceLabel']?.toString() ?? widget.sourceLabel;
+          _lastSourceSyncEpochMs = (state['lastSourceSyncEpochMs'] as num?)?.toInt() ?? 0;
+          _sourceSyncCount = (state['sourceSyncCount'] as num?)?.toInt() ?? 0;
+          _lastQueriedOffsetMillis = (state['lastQueriedSourceOffsetMillis'] as num?)?.toInt() ?? _effectiveOffsetMillis;
+          _timeSyncStatus = _sourceSyncCount > 1 ? '任务期间已自动校时' : '已完成初始校时';
         });
+        _syncTaskStatePoller();
       }
     } on PlatformException catch (error) {
       debugPrint('Unable to restore scheduled task state: $error');
@@ -321,7 +357,12 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
       '状态：$_taskStatus',
       if (_taskTargetLabel.isNotEmpty) '目标：$_taskTargetLabel',
       '时间源：$_taskSourceLabel',
-      '校准偏移：${_effectiveOffsetMillis}ms',
+      '已应用校准偏移：${_effectiveOffsetMillis}ms',
+      '最近测得偏移：${_lastQueriedOffsetMillis}ms',
+      '任务期间校时：主页面每60秒同步；返回前台后立即同步',
+      '最近校时：${_lastSourceSyncEpochMs > 0 ? DateTime.fromMillisecondsSinceEpoch(_lastSourceSyncEpochMs).toIso8601String() : '无'}',
+      '累计校时次数：$_sourceSyncCount',
+      '校时状态：$_timeSyncStatus',
     ].join('\n');
     await Clipboard.setData(ClipboardData(text: report));
     if (mounted) _showMessage('诊断信息已复制，可直接粘贴发送');
@@ -333,6 +374,8 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
     try {
       if (_taskActive) {
         await _channel.invokeMethod<bool>('cancelScheduledClick');
+        _taskStateTimer?.cancel();
+        _taskStateTimer = null;
         if (mounted) setState(() { _taskActive = false; _taskStatus = '已停止'; });
         return;
       }
@@ -382,6 +425,7 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
       await _saveCoordinates();
       await _channel.invokeMethod<bool>('scheduleClick', {
         'targetSystemEpochMs': targetSystemEpoch,
+        'targetSourceEpochMs': targetSourceEpoch,
         'x': coordinate.x,
         'y': coordinate.y,
         'coordinateName': coordinate.name,
@@ -392,8 +436,11 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
         'targetLabel': label,
         'sourceOffsetMillis': freshOffset,
         'sourceLabel': widget.sourceLabel,
+        'sourceHost': widget.sourceHost,
+        'sourceType': widget.sourceType,
       });
-      if (mounted) setState(() { _taskActive = true; _effectiveOffsetMillis = freshOffset; _taskStatus = '等待执行'; _taskTargetLabel = label; _taskSourceLabel = widget.sourceLabel; });
+      if (mounted) setState(() { _taskActive = true; _effectiveOffsetMillis = freshOffset; _taskStatus = '等待执行'; _taskTargetLabel = label; _taskSourceLabel = widget.sourceLabel; _lastSourceSyncEpochMs = DateTime.now().millisecondsSinceEpoch; _sourceSyncCount = 1; _lastQueriedOffsetMillis = freshOffset; _timeSyncStatus = '已完成初始校时；后台同步由主页面维护'; });
+      _syncTaskStatePoller();
     } on PlatformException catch (error) {
       _showMessage(error.message ?? '任务操作失败');
     } finally {
@@ -452,7 +499,7 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
         Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('点击时间', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
-          Text('时间基准：${_taskActive ? _taskSourceLabel : widget.sourceLabel}（创建任务前重新校时）'),
+          Text('时间基准：${_taskActive ? _taskSourceLabel : widget.sourceLabel}（创建任务前校时；运行期间由主页面每60秒同步）'),
           ListTile(contentPadding: EdgeInsets.zero, title: const Text('日期'), subtitle: Text('${_targetDate.year}-${_targetDate.month.toString().padLeft(2, '0')}-${_targetDate.day.toString().padLeft(2, '0')}'), trailing: const Icon(Icons.calendar_month), onTap: _taskActive ? null : () async {
             final picked = await showDatePicker(context: context, locale: const Locale('zh', 'CN'), initialDate: _targetDate, firstDate: DateTime.now().subtract(const Duration(days: 1)), lastDate: DateTime.now().add(const Duration(days: 365 * 3)));
             if (picked != null) setState(() => _targetDate = picked);
@@ -501,7 +548,12 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
                 label: const Text('复制诊断信息'),
               ),
             ),
-          if (_taskActive) const Text('任务已创建，坐标和目标时间已固定；如需修改，请先停止当前任务。'),
+          if (_taskActive) ...[
+            const Text('任务已创建，目标固定为所选时间源时刻；应用运行时每60秒自动校时并修正闹钟，后台恢复后立即重新校时。'),
+            Text('校时状态：$_timeSyncStatus（累计${_sourceSyncCount}次）'),
+            Text('已应用偏移：${_effectiveOffsetMillis}ms；最近测得：${_lastQueriedOffsetMillis}ms'),
+            if (_lastSourceSyncEpochMs > 0) Text('最近校时：${DateTime.fromMillisecondsSinceEpoch(_lastSourceSyncEpochMs).toString()}'),
+          ],
           if (_taskActive) ...[
             Text('目标：$_taskTargetLabel'),
           ],
@@ -514,7 +566,7 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
           const SizedBox(height: 8),
           Text('兼容性：无障碍手势派发需要 Android 7.0（API 24）及以上；Android 6.x 及更低版本不具备此系统接口。', style: Theme.of(context).textTheme.bodySmall),
           const SizedBox(height: 4),
-          Text('说明：Android 系统闹钟、设备负载和无障碍手势派发均可能产生延迟。状态会分别记录闹钟送达、服务启动、手势派发和手势回调的时间偏差；手势回调不等于屏幕实际触摸时刻，应用不承诺硬件级零误差。', style: Theme.of(context).textTheme.bodySmall),
+          Text('说明：后台期间使用单调时钟保持最近一次校准的目标；后台系统可能延迟同步，返回前台后会立即重新校时。Android 系统闹钟、设备负载和无障碍手势派发均可能产生延迟。状态会分别记录闹钟送达、服务启动、手势派发和手势回调的时间偏差；手势回调不等于屏幕实际触摸时刻，应用不承诺硬件级零误差。', style: Theme.of(context).textTheme.bodySmall),
         ]))),
       ])),
     );

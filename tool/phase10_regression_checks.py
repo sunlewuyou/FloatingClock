@@ -31,6 +31,19 @@ checks = [
     ("screen geometry is validated again immediately before dispatch", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "if (!isDisplayValid(x, y, savedWidth, savedHeight, savedDensity, savedRotation))"),
     ("on-device status reports prewake service wait-thread precision-window dispatch and callback delays", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "派发${value(dispatchErrorNanos)}ms；预唤醒${value(alarmDelayNanos)}ms；服务启动${value(serviceDelayNanos)}ms"),
     ("task page exposes phone-copyable diagnostics", "lib/pages/scheduled_task_page.dart", "TextButton.icon(\n                onPressed: _copyTaskDiagnostics"),
+    ("scheduled task stores the original selected time-source target", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", '.putLong("targetSourceEpochMs", targetSourceEpoch)'),
+    ("scheduled task persists the exact time-source identity", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", '.putString("sourceHost", sourceHost).putInt("sourceType", sourceType)'),
+    ("home periodic synchronization refreshes the active scheduled task", "lib/pages/home_page.dart", "await _updateActiveScheduledTaskOffset(refreshedOffsets);"),
+    ("scheduled target resync reuses the existing 60-second source sync cycle", "lib/pages/home_page.dart", "Timer.periodic(const Duration(seconds: 60), (_) => _syncAllServers());"),
+    ("scheduled task receives source host and type from the selected source", "lib/pages/home_page.dart", "sourceHost: source.host,\n                  sourceType: source.type.index,"),
+    ("scheduled task time source is matched by type and host", "lib/pages/home_page.dart", "refreshedOffsets[_scheduledSourceKey(type, host)]"),
+    ("native resync recalculates target wall time from source epoch and fresh offset", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", "val newTargetSystemEpoch = sourceTargetEpoch - newOffset"),
+    ("native resync converts the corrected target back to monotonic elapsed time", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", "val newTargetElapsed = nowElapsed + delayMillis"),
+    ("native resync ignores sub-three-millisecond offset jitter", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", "kotlin.math.abs(newOffset - oldOffset) >= MIN_OFFSET_REBASE_MS"),
+    ("native resync refuses to move a target after alarm delivery", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", 'prefs.getLong("alarmReceivedElapsedRealtime", 0L) > 0L'),
+    ("alarm receiver records delivery marker before execution service startup", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickReceiver.kt", '.putLong("alarmReceivedEpochMs", System.currentTimeMillis())\n            .apply()'),
+    ("task diagnostics expose last sync time and latest measured offset", "lib/pages/scheduled_task_page.dart", "'最近测得偏移：${_lastQueriedOffsetMillis}ms'"),
+    ("native task state exposes source resync metadata", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", '"lastQueriedSourceOffsetMillis" to prefs.getLong("lastQueriedSourceOffsetMillis"'),
 ]
 failures = []
 for label, relative, expected in checks:

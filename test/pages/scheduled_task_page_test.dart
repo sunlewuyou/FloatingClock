@@ -47,6 +47,8 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: ScheduledTaskPage(
         sourceLabel: '腾讯时间',
+        sourceHost: 'ntp.tencent.com',
+        sourceType: 1,
         offsetMillis: 125,
         refreshOffset: () async => 125,
       ),
@@ -79,6 +81,8 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: ScheduledTaskPage(
         sourceLabel: '系统时间',
+        sourceHost: '',
+        sourceType: 0,
         offsetMillis: 0,
         refreshOffset: () async => 0,
       ),
@@ -118,6 +122,8 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: ScheduledTaskPage(
         sourceLabel: '系统时间',
+        sourceHost: '',
+        sourceType: 0,
         offsetMillis: 0,
         refreshOffset: () async => 0,
       ),
