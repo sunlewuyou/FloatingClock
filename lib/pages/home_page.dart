@@ -469,8 +469,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _syncAllServers() async {
-    // Prevent the initial sync, periodic sync and resume callback from
-    // launching overlapping requests against the same time sources.
+    // Serialize sync rounds so resume/periodic/manual requests cannot overlap.
     if (!mounted) return;
     if (_isSyncing) {
       _syncRequestedWhileBusy = true;
@@ -479,31 +478,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _isSyncing = true;
     final refreshedOffsets = <String, int>{};
     try {
-      for (final source in List<TimeSource>.of(_sources)) {
-        if (!mounted) return;
-        if (!_sources.contains(source)) continue;
-        if (source.isSystem) {
-          refreshedOffsets[_scheduledSourceKey(source.type.index, source.host)] = 0;
-          continue;
-        }
+      final sources = List<TimeSource>.of(_sources);
+      if (sources.isEmpty) return;
 
-        int? offset;
-        if (source.type == TimeSourceType.ntp) {
-          offset = await _queryNtpOffset(source.host);
-        } else if (source.type == TimeSourceType.http) {
-          offset = await _queryHttpOffset(source);
-        }
+      // The currently selected source is always queried first. In particular,
+      // a slow secondary source must never delay calibration of the active task.
+      final selected = sources[_selectedIndex.clamp(0, sources.length - 1).toInt()];
+      final selectedOffset = await _queryOffsetForSource(selected);
+      if (!mounted) return;
+      _recordSourceSync(selected, selectedOffset, refreshedOffsets);
 
+      // Remaining sources are queried in bounded pairs to reduce total refresh
+      // time without flooding the network or the device with unbounded requests.
+      final remaining = sources.where((source) => !identical(source, selected)).toList();
+      for (var index = 0; index < remaining.length; index += 2) {
         if (!mounted) return;
-        if (offset != null && _sources.contains(source)) {
-          refreshedOffsets[_scheduledSourceKey(source.type.index, source.host)] = offset;
-          setState(() {
-            source.offsetMillis = offset!;
-            source.lastSync = DateTime.now();
-          });
-        } else if (offset == null) {
-          debugPrint(
-              '${source.type == TimeSourceType.ntp ? 'NTP' : 'HTTP'}: sync failed for ${source.host}');
+        final batch = remaining.skip(index).take(2).toList();
+        final results = await Future.wait(
+          batch.map((source) async => MapEntry(source, await _queryOffsetForSource(source))),
+        );
+        if (!mounted) return;
+        for (final entry in results) {
+          _recordSourceSync(entry.key, entry.value, refreshedOffsets);
         }
       }
       await _updateActiveScheduledTaskOffset(refreshedOffsets);
@@ -514,6 +510,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         unawaited(_syncAllServers());
       }
     }
+  }
+
+  Future<int?> _queryOffsetForSource(TimeSource source) {
+    if (source.isSystem) return Future<int?>.value(0);
+    if (source.type == TimeSourceType.ntp) return _queryNtpOffset(source.host);
+    if (source.type == TimeSourceType.http) return _queryHttpOffset(source);
+    return Future<int?>.value(null);
+  }
+
+  void _recordSourceSync(
+    TimeSource source,
+    int? offset,
+    Map<String, int> refreshedOffsets,
+  ) {
+    if (!_sources.contains(source)) return;
+    if (offset == null) {
+      debugPrint(
+        '${source.type == TimeSourceType.ntp ? 'NTP' : 'HTTP'}: sync failed for ${source.host}',
+      );
+      return;
+    }
+    refreshedOffsets[_scheduledSourceKey(source.type.index, source.host)] = offset;
+    source.offsetMillis = offset;
+    source.lastSync = DateTime.now();
+    if (mounted) setState(() {});
   }
 
   String _scheduledSourceKey(int type, String host) => '$type:$host';
@@ -1080,11 +1101,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ),
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(12.0),
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
           child: Column(
             children: [
               Expanded(
                 child: Card(
+                  clipBehavior: Clip.antiAlias,
                   child: Column(
                     children: [
                       ListTile(

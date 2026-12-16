@@ -34,6 +34,8 @@ checks = [
     ("scheduled task stores the original selected time-source target", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", '.putLong("targetSourceEpochMs", targetSourceEpoch)'),
     ("scheduled task persists the exact time-source identity", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", '.putString("sourceHost", sourceHost).putInt("sourceType", sourceType)'),
     ("home periodic synchronization refreshes the active scheduled task", "lib/pages/home_page.dart", "await _updateActiveScheduledTaskOffset(refreshedOffsets);"),
+    ("selected time source is synchronized before secondary sources", "lib/pages/home_page.dart", "final selectedOffset = await _queryOffsetForSource(selected);"),
+    ("secondary time sources use bounded pairs", "lib/pages/home_page.dart", "remaining.skip(index).take(2).toList()"),
     ("scheduled target resync reuses the existing 60-second source sync cycle", "lib/pages/home_page.dart", "Timer.periodic(const Duration(seconds: 60), (_) => _syncAllServers());"),
     ("scheduled task receives source host and type from the selected source", "lib/pages/home_page.dart", "sourceHost: source.host,\n                  sourceType: source.type.index,"),
     ("scheduled task time source is matched by type and host", "lib/pages/home_page.dart", "refreshedOffsets[_scheduledSourceKey(type, host)]"),
@@ -51,13 +53,18 @@ checks = [
     ("task creation requires the visible overlay keep-screen surface", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", "OVERLAY_NOT_RUNNING"),
     ("home cannot stop the visible keep-screen overlay while task is active", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", "TASK_REQUIRES_OVERLAY"),
     ("task diagnostics expose actual overlay keep-screen state", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", '"overlayScreenOnFlagApplied" to prefs.getBoolean'),
-    ("screen-on lock is retained until explicit service shutdown", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledTaskKeepAwakeService.kt", "lock.acquire()"),
+    ("task notification service does not use deprecated screen wake locks", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledTaskKeepAwakeService.kt", "屏幕常亮由可见悬浮窗窗口标志负责"),
     ("task completion releases the screen-on service", "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledClickExecutionService.kt", "stopService(Intent(this, ScheduledTaskKeepAwakeService::class.java))"),
     ("task cancellation releases the screen-on service", "android/app/src/main/kotlin/io/github/amchii/floatingclock/MainActivity.kt", "stopService(Intent(this, ScheduledTaskKeepAwakeService::class.java))"),
     ("Android manifest registers the screen-on foreground service", "android/app/src/main/AndroidManifest.xml", 'android:name=".ScheduledTaskKeepAwakeService"'),
     ("screen-on service declares Android 14 special-use subtype", "android/app/src/main/AndroidManifest.xml", "用户主动运行定时点击任务期间保持屏幕点亮"),
 ]
 failures = []
+keep_awake_source = (ROOT / "android/app/src/main/kotlin/io/github/amchii/floatingclock/ScheduledTaskKeepAwakeService.kt").read_text(encoding="utf8")
+if "SCREEN_BRIGHT_WAKE_LOCK" in keep_awake_source or "PowerManager" in keep_awake_source:
+    failures.append("task notification service still owns a redundant screen WakeLock")
+else:
+    print("PASS: task notification service leaves screen-on ownership to visible overlay window")
 for label, relative, expected in checks:
     if expected not in (ROOT / relative).read_text(encoding="utf8"):
         failures.append(label)

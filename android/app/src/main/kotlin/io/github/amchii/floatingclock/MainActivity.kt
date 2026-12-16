@@ -262,8 +262,8 @@ class MainActivity : FlutterActivity() {
                         } else {
                             alarmManager.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, preWakeElapsed, pending)
                         }
-                        // Start a separate foreground service immediately, not 300ms before
-                        // the target. Its SCREEN_BRIGHT_WAKE_LOCK protects the entire wait.
+                        // Start a separate foreground service immediately for a persistent task notification.
+                        // The visible overlay window applies FLAG_KEEP_SCREEN_ON for display protection.
                         val keepAwakeIntent = Intent(this, ScheduledTaskKeepAwakeService::class.java)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(keepAwakeIntent)
                         else startService(keepAwakeIntent)

@@ -462,7 +462,7 @@ class _ScheduledTaskPageState extends State<ScheduledTaskPage> with WidgetsBindi
     final target = _targetSourceDateTime;
     return Scaffold(
       appBar: AppBar(title: const Text('定时点击任务')),
-      body: SafeArea(child: ListView(padding: const EdgeInsets.all(16), children: [
+      body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(16, 10, 16, 28), children: [
         Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('点击坐标', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
